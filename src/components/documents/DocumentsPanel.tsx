@@ -13,7 +13,7 @@ import { toast } from '~/components/admin/toast';
 import { DocumentFormSheet, Note } from './DocumentFormSheet';
 import { DocumentsTable, type SortKey, type SortState, type TableVariant } from './DocumentsTable';
 import { SMART_COLUMNS_REFRESHED_EVENT } from './events';
-import { openDocument } from './openFile';
+import { downloadDocument } from './openFile';
 
 
 const POLL_MS = 1500;
@@ -176,10 +176,10 @@ function useDocumentActions(
     setDocs((prev) => prev?.map((d) => (d.id === doc.id ? { ...d, enabled_for_me: enabled } : d)) ?? prev);
     try {
       await documentsApi.setEnabledForMe(doc.id, enabled);
-      toast.success(enabled ? 'Turned on for you' : 'Turned off for you', {
+      toast.success(enabled ? 'Turned on for your chats' : 'Turned off for your chats', {
         description: enabled
-          ? `“${doc.name}” is used in your chats again, and in your smart columns from their next refresh.`
-          : `“${doc.name}” is no longer used in your chats. Your smart columns stop using it after their next refresh.`,
+          ? `The assistant uses “${doc.name}” in your chats again.`
+          : `The assistant no longer uses “${doc.name}” in your chats.`,
       });
     } catch (error) {
       toast.error("Couldn't change the setting", { description: errorMessage(error) });
@@ -310,9 +310,10 @@ export function AccountDocuments({
         {segment === 'organization' && (
           <div className="px-5 pt-3">
             <Note icon={Building2} tone="brand">
-              Shared by your administrators with everyone and used on every account. Turn one off
-              if you don't want it in your chats and smart columns
-              {orgOff > 0 ? ` (${orgOff} turned off)` : ''}.
+              Shared by your administrators and used on every account: in chats, and in standard
+              smart columns where marked. Turn one off if you don't want it in your chats
+              {orgOff > 0 ? ` (${orgOff} turned off)` : ''}. To use one in your custom columns,
+              download it and upload it to this account.
             </Note>
           </div>
         )}
@@ -353,7 +354,7 @@ export function AccountDocuments({
                 variant={(segment === 'account' ? 'account' : 'organization') satisfies TableVariant}
                 sort={sort}
                 onSort={onSort}
-                onOpen={(doc) => void openDocument(doc)}
+                onOpen={(doc) => void downloadDocument(doc)}
                 onEdit={actions.openEdit}
                 onDelete={actions.setDeleting}
                 onToggleForMe={(doc, enabled) => void orgActions.toggleForMe(doc, enabled)}
@@ -401,8 +402,9 @@ export function OrganizationDocumentsSettings() {
         <div>
           <h2 className="text-base font-semibold text-gray-900">Organization documents</h2>
           <p className="mt-0.5 max-w-2xl text-sm text-gray-500">
-            Shared with everyone and used on every account. Each person can turn a document off
-            for themselves from an account's Documents tab.
+            Shared with everyone and used on every account: in chats, and in standard smart
+            columns where marked. Custom columns don't use organization documents. Each person can
+            turn a document off for their own chats from an account's Documents tab.
           </p>
         </div>
         <button
@@ -448,7 +450,7 @@ export function OrganizationDocumentsSettings() {
               variant="organization-admin"
               sort={sort}
               onSort={onSort}
-              onOpen={(doc) => void openDocument(doc)}
+              onOpen={(doc) => void downloadDocument(doc)}
               onEdit={actions.openEdit}
               onDelete={actions.setDeleting}
             />

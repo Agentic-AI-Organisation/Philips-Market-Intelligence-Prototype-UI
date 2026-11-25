@@ -7,7 +7,6 @@ import {
   Columns3,
   Download,
   Ellipsis,
-  ExternalLink,
   Loader2,
   Lock,
   MessageSquare,
@@ -23,7 +22,7 @@ import type { AccountDocument } from '~/api/documents';
 import { UserAvatar } from '~/components/UserAvatar';
 
 import { FileBadge } from './FileBadge';
-import { KIND_LABEL, displayName, fileKind, formatBytes, formatDate, opensInBrowser } from './fileKinds';
+import { KIND_LABEL, displayName, fileKind, formatBytes, formatDate } from './fileKinds';
 
 export type TableVariant = 'account' | 'organization' | 'organization-admin';
 export type SortKey = 'name' | 'created_at';
@@ -70,8 +69,8 @@ export function DocumentsTable({
             </th>
             <SortHeader label="Uploaded" sortKey="created_at" sort={sort} onSort={onSort} />
             {variant === 'organization' && (
-              <th className="px-3 py-2.5 font-medium" title="Turn off to stop using it in your chats and smart columns">
-                Use for me
+              <th className="px-3 py-2.5 font-medium" title="Turn off to stop the assistant using it in your chats">
+                Use in my chats
               </th>
             )}
             <th className="w-12 px-3 py-2.5">
@@ -91,7 +90,7 @@ export function DocumentsTable({
                       <button
                         type="button"
                         onClick={() => onOpen(doc)}
-                        title={opensInBrowser(doc.file_name) ? 'Open in a new tab' : 'Download'}
+                        title={`Download ${doc.file_name}`}
                         className="block max-w-full truncate text-left font-medium text-gray-900 hover:text-brand-700 hover:underline"
                       >
                         {doc.name}
@@ -140,7 +139,7 @@ export function DocumentsTable({
                     <Switch
                       checked={doc.enabled_for_me}
                       onChange={(next) => onToggleForMe?.(doc, next)}
-                      label={`Use ${doc.name} for me`}
+                      label={`Use ${doc.name} in my chats`}
                     />
                   </td>
                 )}
@@ -149,8 +148,8 @@ export function DocumentsTable({
                     label={`Actions for ${doc.name}`}
                     items={[
                       {
-                        label: opensInBrowser(doc.file_name) ? 'Open' : 'Download',
-                        icon: opensInBrowser(doc.file_name) ? ExternalLink : Download,
+                        label: 'Download',
+                        icon: Download,
                         onClick: () => onOpen(doc),
                       },
                       ...(canManage(doc) && onEdit
@@ -249,16 +248,21 @@ function FeatureChips({ doc, muted }: { doc: AccountDocument; muted: boolean }) 
           className="bg-sky-50 text-sky-700 ring-sky-600/15"
           title={
             doc.smart_columns_pending
-              ? 'Smart columns start using it at their next refresh'
-              : 'Used by custom smart columns'
+              ? `${columnsLabel(doc)} start using it at their next refresh`
+              : `Used by ${columnsLabel(doc).toLowerCase()}`
           }
         >
-          Smart columns
+          {columnsLabel(doc)}
           {doc.smart_columns_pending && <span className="font-normal text-sky-600/80">· next refresh</span>}
         </Chip>
       )}
     </div>
   );
+}
+
+/** Organization documents feed standard columns; account documents feed custom columns. */
+function columnsLabel(doc: AccountDocument): string {
+  return doc.scope === 'organization' ? 'Standard columns' : 'Custom columns';
 }
 
 function Chip({

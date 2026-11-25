@@ -9,7 +9,7 @@ import {
   fileProblem,
   formatBytes,
 } from '~/components/documents/fileKinds';
-import { openAttachment } from '~/components/documents/openFile';
+import { downloadAttachment } from '~/components/documents/openFile';
 
 /**
  * Chat attachments: files added with the paperclip are uploaded straight
@@ -186,7 +186,7 @@ export function DraftAttachmentList({
   );
 }
 
-/** Files sent with a user message (click to open). */
+/** Files sent with a user message (click to download). */
 export function MessageAttachments({ attachments }: { attachments: ChatAttachment[] }) {
   return (
     <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
@@ -194,8 +194,8 @@ export function MessageAttachments({ attachments }: { attachments: ChatAttachmen
         <button
           key={att.attachment_id}
           type="button"
-          onClick={() => void openAttachment(att)}
-          title={`Open ${att.file_name}`}
+          onClick={() => void downloadAttachment(att)}
+          title={`Download ${att.file_name}`}
           className="flex max-w-[220px] items-center gap-2 rounded-xl border border-slate-200 bg-white py-1.5 pl-1.5 pr-3 text-left shadow-xs transition-colors hover:border-brand-300"
         >
           <FileBadge fileName={att.file_name} size="sm" />

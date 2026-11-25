@@ -20,6 +20,7 @@ import {
   enabledForMe,
   feedsSmartColumnsAt,
   statusOf,
+  type ColumnKind,
   type StoredAttachment,
   type StoredDocument,
 } from './data/documents';
@@ -251,8 +252,13 @@ export function documentAnswer(
 // Smart columns
 // ---------------------------------------------------------------------------
 
-/** Extra sentence for a custom column cell, from documents used at refresh `at`. */
-export function smartColumnNote(accountId: string, columnText: string, at: number): string | null {
+/** Extra sentence for a column cell, from documents used at refresh `at`. */
+export function smartColumnNote(
+  accountId: string,
+  columnText: string,
+  at: number,
+  kind: ColumnKind
+): string | null {
   const p = profileFor(accountId);
   const colTerms = terms(columnText);
   // Whole-word match, so "HCA" doesn't match inside "healthcare".
@@ -263,7 +269,7 @@ export function smartColumnNote(accountId: string, columnText: string, at: numbe
   let best: { doc: StoredDocument; text: string; score: number } | null = null;
 
   for (const doc of documents) {
-    if (!feedsSmartColumnsAt(doc, accountId, at)) continue;
+    if (!feedsSmartColumnsAt(doc, accountId, at, kind)) continue;
     for (const s of rankSentences(doc.text ?? '', colTerms)) {
       // Organization documents cover many accounts: only sentences that name
       // this account are relevant to its cell.

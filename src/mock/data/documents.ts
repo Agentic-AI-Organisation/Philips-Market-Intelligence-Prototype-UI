@@ -3,9 +3,11 @@
  * the signed-in user's on/off choice for organization documents, and chat
  * attachments. Seeded with synthetic sample files.
  *
- * Smart columns: a document feeds a custom smart column only from the first
- * refresh after it was enabled (`sc_from`) and stops at the first refresh
- * after it was disabled or deleted (`sc_to`), as agreed for the product.
+ * Smart columns: account documents feed custom smart columns; organization
+ * documents feed standard smart columns (never custom ones). A document
+ * feeds columns only from the first refresh after it was enabled (`sc_from`)
+ * and stops at the first refresh after it was disabled or deleted (`sc_to`).
+ * The per-user switch on organization documents affects chat only.
  */
 
 import type {
@@ -18,7 +20,7 @@ import { PROTOTYPE_USER } from '~/prototype/roles';
 
 import { makePdf } from '../pdf';
 import { CURRENT_USER } from '../util';
-import { personalColumns } from './signals';
+import { catalog, personalColumns } from './signals';
 
 export interface StoredDocument {
   id: string;
@@ -267,6 +269,27 @@ const SEEDS: Seed[] = [
     ].join('\n'),
   },
   {
+    id: 'doc-org-tenders',
+    scope: 'organization',
+    account_id: null,
+    name: 'Key Account Tender Calendar 2027',
+    ext: 'pdf',
+    size_kb: 640,
+    visibility: 'public',
+    use_in: ['chat', 'smart_columns'],
+    instructions: 'Use for questions about upcoming tenders, RFPs and procurement deadlines at key accounts.',
+    owner: OTHERS.laura,
+    days_ago: 20,
+    text: [
+      '## Upcoming tenders',
+      'Mayo Clinic: the enterprise imaging tender for the Rochester campus closes in April 2027.',
+      'HCA Healthcare: an RFP for patient monitoring across the Florida division is expected in Q2 2027.',
+      'Sanford Health: a procurement notice for six ultrasound systems was published in November 2026.',
+      'Baylor Scott & White Health: the cardiology information system tender was awarded to a competitor in October 2026.',
+      'CommonSpirit Health: an open tender for interventional X-ray equipment runs until March 2027.',
+    ].join('\n'),
+  },
+  {
     id: 'doc-org-playbook',
     scope: 'organization',
     account_id: null,
@@ -371,11 +394,20 @@ export function chatDocumentsFor(accountId: string): StoredDocument[] {
   );
 }
 
-/** Time (ms) of the latest completed custom smart column refresh. */
-export function lastSmartColumnRefresh(now = Date.now()): number {
+export type ColumnKind = 'custom' | 'standard';
+
+/** Organization documents feed standard columns; account documents feed custom ones. */
+export function columnKindOf(doc: StoredDocument): ColumnKind {
+  return doc.scope === 'organization' ? 'standard' : 'custom';
+}
+
+/** Time (ms) of the latest completed refresh of that kind of smart column. */
+export function lastSmartColumnRefresh(kind: ColumnKind, now = Date.now()): number {
   let latest = Date.UTC(2026, 10, 24);
-  for (const col of personalColumns) {
-    if (col.ready_at <= now && col.ready_at > latest) latest = col.ready_at;
+  const times =
+    kind === 'custom' ? personalColumns.map((c) => c.ready_at) : catalog.map((c) => c.ready_at);
+  for (const t of times) {
+    if (t <= now && t > latest) latest = t;
   }
   return latest;
 }
@@ -400,7 +432,8 @@ export function toApi(doc: StoredDocument): AccountDocument {
     is_owner: isOwner(doc),
     enabled_for_me: enabledForMe(doc),
     smart_columns_pending:
-      smartOn && Math.max(doc.sc_from ?? 0, doc.ready_at) > lastSmartColumnRefresh(),
+      smartOn &&
+      Math.max(doc.sc_from ?? 0, doc.ready_at) > lastSmartColumnRefresh(columnKindOf(doc)),
     created_at: doc.created_at,
     updated_at: doc.updated_at,
   };
@@ -418,16 +451,19 @@ export function setSmartColumns(doc: StoredDocument, on: boolean, now = Date.now
 }
 
 /**
- * Was the document feeding this user's custom columns at refresh time `at`?
+ * Was the document feeding this kind of column at refresh time `at`?
  * Deleted documents and switched-off ones keep feeding until the next refresh.
  */
-export function feedsSmartColumnsAt(doc: StoredDocument, accountId: string, at: number): boolean {
+export function feedsSmartColumnsAt(
+  doc: StoredDocument,
+  accountId: string,
+  at: number,
+  kind: ColumnKind
+): boolean {
+  if (columnKindOf(doc) !== kind) return false;
   if (doc.scope === 'account') {
     if (doc.account_id !== accountId) return false;
     if (!isOwner(doc) && doc.visibility !== 'public') return false;
-  } else {
-    const off = orgDocsTurnedOff.get(doc.id);
-    if (off !== undefined && off <= at) return false;
   }
   if (doc.failed_reason || doc.ready_at > at || !doc.text) return false;
   if (doc.sc_from === null || doc.sc_from > at) return false;

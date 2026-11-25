@@ -62,13 +62,14 @@ interface SignalColumnRow {
 
 function personalRow(col: PersonalColumn, accountId: string): SignalColumnRow {
   const cell = signalCell(accountId, col.signal_title, col.signal_prompt, col.ready_at);
-  // Documents enabled for smart columns feed every custom column from their
-  // next refresh — the cell carries the best-matching sentence.
+  // Account documents enabled for smart columns feed every custom column
+  // from their next refresh — the cell carries the best-matching sentence.
   if (col.ready_at <= Date.now()) {
     const note = smartColumnNote(
       accountId,
       `${col.signal_title} ${col.signal_prompt}`,
-      Date.parse(cell.updated_at)
+      Date.parse(cell.updated_at),
+      'custom'
     );
     if (note) cell.output = cell.output ? `${cell.output} ${note}` : note;
   }
@@ -97,6 +98,16 @@ function signalColumnRows(accountIds: string[]): SignalColumnRow[] {
   for (const accountId of accountIds) {
     for (const c of visibleStandard) {
       const cell = signalCell(accountId, c.signal_title, c.signal_prompt, c.ready_at);
+      // Organization documents marked for smart columns feed standard columns.
+      if (c.ready_at <= Date.now()) {
+        const note = smartColumnNote(
+          accountId,
+          `${c.signal_title} ${c.signal_prompt}`,
+          Date.parse(cell.updated_at),
+          'standard'
+        );
+        if (note) cell.output = cell.output ? `${cell.output} ${note}` : note;
+      }
       rows.push({
         id: -c.id,
         account_id: accountId,
@@ -451,6 +462,14 @@ route('research', 'POST', '/accounts/:accountId/signals/generate-personal', (req
     detail: 'Signals will populate once research-agent processes the job.',
     job_id: uuid(),
   };
+});
+
+// Prototype only: run the scheduled refresh of every smart column now.
+route('research', 'POST', '/prototype/refresh-smart-columns', () => {
+  const readyAt = Date.now() + GENERATION_DELAY_MS;
+  for (const col of personalColumns) col.ready_at = readyAt;
+  for (const row of catalog) row.ready_at = readyAt;
+  return { status: 'refresh_triggered', ready_in_ms: GENERATION_DELAY_MS };
 });
 
 route('research', 'POST', '/signals/generate-personal', () => {

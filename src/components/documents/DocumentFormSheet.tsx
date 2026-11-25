@@ -293,7 +293,7 @@ export function DocumentFormSheet({
           <Field label="Who can use it">
             <Note icon={Users}>
               Everyone in the organization, on every account. People can turn it off for
-              themselves.
+              their own chats.
             </Note>
           </Field>
         ) : (
@@ -346,10 +346,10 @@ export function DocumentFormSheet({
               selected={useIn.includes('smart_columns')}
               onSelect={() => toggleFeature('smart_columns')}
               icon={Columns3}
-              title="Smart columns"
+              title={isOrg ? 'Standard smart columns' : 'Custom smart columns'}
               description={
                 isOrg
-                  ? "Everyone's custom smart columns use it, on every account, from their next refresh."
+                  ? 'Standard smart columns use it on every account from their next refresh. Custom columns don’t use organization documents.'
                   : visibility === 'private'
                     ? `All your custom smart columns for ${account} use it from their next refresh.`
                     : `Everyone's custom smart columns for ${account} use it from their next refresh.`

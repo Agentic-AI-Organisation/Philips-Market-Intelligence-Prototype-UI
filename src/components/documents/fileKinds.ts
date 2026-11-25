@@ -50,12 +50,6 @@ export function stripExtension(fileName: string): string {
   return dot > 0 ? fileName.slice(0, dot) : fileName;
 }
 
-/** PDFs, text and images open in a browser tab; Office files download. */
-export function opensInBrowser(fileName: string): boolean {
-  const kind = fileKind(fileName);
-  return kind === 'pdf' || kind === 'image' || (kind === 'text' && extensionOf(fileName) === 'txt');
-}
-
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;

@@ -24,9 +24,9 @@ export function Topbar() {
   async function refreshSmartColumns() {
     setRefreshing(true);
     try {
-      await axiosInstance.post('/signals/generate-personal');
+      await axiosInstance.post('/prototype/refresh-smart-columns');
       toast.success('Smart column refresh started', {
-        description: 'Custom smart columns update in about 8 seconds.',
+        description: 'Standard and custom smart columns update in about 8 seconds.',
       });
       window.setTimeout(() => {
         window.dispatchEvent(new Event(SMART_COLUMNS_REFRESHED_EVENT));
@@ -110,7 +110,7 @@ export function Topbar() {
               </span>
             </button>
             <p className="px-2 pb-1 pt-0.5 text-xs text-gray-500">
-              Simulates the scheduled refresh, so custom smart columns pick up
+              Simulates the scheduled refresh, so smart columns pick up
               document changes.
             </p>
           </div>

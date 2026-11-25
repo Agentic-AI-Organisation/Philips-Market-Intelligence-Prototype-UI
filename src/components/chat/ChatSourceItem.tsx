@@ -1,7 +1,7 @@
 import { ExternalLink, FileText } from 'lucide-react';
 
 import type { ChatSource } from '~/api/client';
-import { openSource } from '~/components/documents/openFile';
+import { downloadSource } from '~/components/documents/openFile';
 import { sourceDetail, sourceUrl } from '~/utils/chatSources';
 
 /**
@@ -22,7 +22,8 @@ export function ChatSourceItem({ source }: { source: ChatSource }) {
         {source.document_id || source.attachment_id ? (
           <button
             type="button"
-            onClick={() => void openSource(source)}
+            onClick={() => void downloadSource(source)}
+            title={`Download ${source.file_name ?? source.title}`}
             className="flex max-w-full items-center gap-1 text-left font-medium text-slate-700 transition-colors hover:text-brand-600 hover:underline"
           >
             <FileText size={11} className="shrink-0 text-brand-500" />
