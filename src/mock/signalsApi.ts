@@ -21,6 +21,7 @@ import {
   standardSubscriptions,
   type PersonalColumn,
 } from './data/signals';
+import { smartColumnNote } from './docAnswers';
 import { notFound, reply, route, type MockRequest } from './server';
 import {
   CURRENT_USER,
@@ -61,6 +62,16 @@ interface SignalColumnRow {
 
 function personalRow(col: PersonalColumn, accountId: string): SignalColumnRow {
   const cell = signalCell(accountId, col.signal_title, col.signal_prompt, col.ready_at);
+  // Documents enabled for smart columns feed every custom column from their
+  // next refresh — the cell carries the best-matching sentence.
+  if (col.ready_at <= Date.now()) {
+    const note = smartColumnNote(
+      accountId,
+      `${col.signal_title} ${col.signal_prompt}`,
+      Date.parse(cell.updated_at)
+    );
+    if (note) cell.output = cell.output ? `${cell.output} ${note}` : note;
+  }
   return {
     id: col.id * ROW_ID_STRIDE + indexOfAccount(accountId) + 1,
     account_id: accountId,

@@ -1,5 +1,7 @@
 import { Library, Loader2, Send } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+import { AttachButton, DraftAttachmentList, type DraftAttachments } from './attachments';
 
 interface ComposerProps {
   value: string;
@@ -10,6 +12,8 @@ interface ComposerProps {
   disabled: boolean;
   pending: boolean;
   placeholder: string;
+  /** Chat attachments (paperclip + drag and drop). */
+  attachments?: DraftAttachments;
 }
 
 /**
@@ -27,7 +31,9 @@ export function Composer({
   disabled,
   pending,
   placeholder,
+  attachments,
 }: ComposerProps) {
+  const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const prevValueRef = useRef(value);
 
@@ -41,12 +47,31 @@ export function Composer({
     prevValueRef.current = value;
   }, [value]);
 
-  const canSend = Boolean(value.trim()) && !disabled && !pending;
+  const canSend =
+    Boolean(value.trim()) && !disabled && !pending && !attachments?.uploading;
+  const hasFiles = (attachments?.items.length ?? 0) > 0;
 
   return (
     <div className="max-w-3xl w-full mx-auto" data-purpose="chat-input-section">
       {/* Interactive Chat Input Card */}
-      <div className="relative bg-white rounded-2xl border border-slate-300/80 shadow-md focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-500/15 transition-all p-2 flex flex-col gap-2">
+      <div
+        className={`relative bg-white rounded-2xl border shadow-md focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-500/15 transition-all p-2 flex flex-col gap-2 ${
+          dragging ? 'border-brand-500 ring-2 ring-brand-500/25' : 'border-slate-300/80'
+        }`}
+        onDragOver={(e) => {
+          if (!attachments || disabled || !e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          if (!attachments || disabled) return;
+          e.preventDefault();
+          setDragging(false);
+          if (e.dataTransfer.files.length) attachments.add(e.dataTransfer.files);
+        }}
+      >
+        {attachments && <DraftAttachmentList draft={attachments} />}
         {/* Textarea Prompt Input */}
         <div className="flex items-center gap-3 px-3 py-1">
           {/* Prompt Library Button - uniform across application */}
@@ -70,7 +95,7 @@ export function Composer({
                 if (canSend) onSend();
               }
             }}
-            placeholder={placeholder}
+            placeholder={hasFiles ? 'Ask a question about the attached file…' : placeholder}
             rows={1}
             disabled={disabled}
             className="w-full bg-transparent border-none p-0 text-sm text-slate-800 placeholder-slate-400 focus:outline-hidden focus:ring-0 font-normal resize-none max-h-[140px] py-1.5 self-center disabled:cursor-not-allowed"
@@ -80,6 +105,14 @@ export function Composer({
               target.style.height = Math.min(target.scrollHeight, 140) + 'px';
             }}
           />
+
+          {attachments && (
+            <AttachButton
+              onPick={attachments.add}
+              disabled={disabled}
+              className="h-9 w-9"
+            />
+          )}
 
           {/* Send Button - uniform outline Send icon across application */}
           <button

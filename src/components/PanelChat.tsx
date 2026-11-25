@@ -35,6 +35,13 @@ import { PromptLibrary } from './PromptLibrary/PromptLibrary';
 import { SavePromptDialog } from './PromptLibrary/SavePromptDialog';
 import { UserAvatar } from './UserAvatar';
 import { Toaster } from './admin/Toasts';
+import {
+  AttachButton,
+  DraftAttachmentList,
+  MessageAttachments,
+  PendingStatus,
+  useDraftAttachments,
+} from './chat/attachments';
 import { ChatSourceItem } from './chat/ChatSourceItem';
 
 interface QuickPrompt {
@@ -61,6 +68,7 @@ export function PanelChat() {
     },
   ]);
   const [inputValue, setInputValue] = useState('');
+  const attachments = useDraftAttachments(selectedAccountId);
   // Derived from the shared store, NOT local state: the instance that sent
   // a query may have unmounted (account switch), so a completion must clear
   // the dots on whichever instance is mounted now. Mutations to
@@ -164,6 +172,7 @@ export function PanelChat() {
     // Unsent drafts belong to the account they were typed on — never carry
     // one into another account's box (wrong-account sends).
     setInputValue('');
+    attachments.clear();
     setMessages([
       {
         id: '1',
@@ -220,6 +229,10 @@ export function PanelChat() {
               sources:
                 msg.role === 'assistant'
                   ? (msg.metadata?.sources as ChatSource[])
+                  : undefined,
+              attachments:
+                msg.role === 'user'
+                  ? (msg.metadata?.attachments as ChatMessage['attachments'])
                   : undefined,
             })
           );
@@ -319,10 +332,12 @@ export function PanelChat() {
       !selectedAccountId ||
       isLoading ||
       pendingRequests.has(selectedAccountId) ||
-      isHistoryLoading
+      isHistoryLoading ||
+      attachments.uploading
     ) {
       return;
     }
+    const sentAttachments = attachments.ready;
 
     const requestAccountId = selectedAccountId;
     const requestSessionId =
@@ -334,7 +349,9 @@ export function PanelChat() {
       text: text.trim(),
       isUser: true,
       timestamp: new Date(),
+      attachments: sentAttachments.length ? sentAttachments : undefined,
     };
+    attachments.clear();
 
     setMessages((prev) => {
       const filtered = prev.filter((m) => !m.action);
@@ -360,6 +377,9 @@ export function PanelChat() {
         user_id: getUserId(),
         session_id: requestSessionId,
         chat_id: requestChatId,
+        attachment_ids: sentAttachments.length
+          ? sentAttachments.map((a) => a.attachment_id)
+          : undefined,
       });
 
       const data = response.data;
@@ -429,7 +449,9 @@ export function PanelChat() {
     Boolean(inputValue.trim()) &&
     Boolean(selectedAccountId) &&
     !isLoading &&
-    !isHistoryLoading;
+    !isHistoryLoading &&
+    !attachments.uploading;
+  const lastUser = [...messages].reverse().find((m) => m.isUser);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -460,6 +482,7 @@ export function PanelChat() {
     notify();
 
     setInputValue('');
+    attachments.clear();
     setMessages([
       {
         id: '1',
@@ -596,8 +619,12 @@ export function PanelChat() {
                         <Bookmark className="h-4 w-4" />
                       </button>
                     )}
+                    <div className={`flex max-w-[80%] flex-col ${message.isUser ? 'items-end' : 'items-start'}`}>
+                    {message.attachments && message.attachments.length > 0 && (
+                      <MessageAttachments attachments={message.attachments} />
+                    )}
                     <div
-                      className={`max-w-[80%] rounded-2xl px-4 py-3 ${
+                      className={`rounded-2xl px-4 py-3 ${
                         message.isUser
                           ? 'rounded-br-md bg-gradient-to-br from-brand-500 to-brand-600 text-white shadow-xs'
                           : message.error
@@ -615,6 +642,7 @@ export function PanelChat() {
                           sources={message.sources}
                         />
                       )}
+                    </div>
                     </div>
 
                     {message.isUser && <UserAvatar className="ml-2" />}
@@ -699,12 +727,16 @@ export function PanelChat() {
                 <div className="mr-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-100">
                   <Bot className="h-5 w-5 text-brand-600" />
                 </div>
-                <div className="rounded-2xl rounded-bl-md border border-gray-200 bg-white px-4 py-3">
+                <div className="flex items-center gap-2 rounded-2xl rounded-bl-md border border-gray-200 bg-white px-4 py-3">
                   <div className="flex gap-1">
                     <div className="h-2 w-2 animate-bounce rounded-full bg-gray-400 [animation-delay:-0.3s]" />
                     <div className="h-2 w-2 animate-bounce rounded-full bg-gray-400 [animation-delay:-0.15s]" />
                     <div className="h-2 w-2 animate-bounce rounded-full bg-gray-400" />
                   </div>
+                  <PendingStatus
+                    key={lastUser?.id}
+                    fileNames={(lastUser?.attachments ?? []).map((a) => a.file_name)}
+                  />
                 </div>
               </div>
             )}
@@ -754,7 +786,20 @@ export function PanelChat() {
 
         {/* Input Area */}
         <div className="border-t border-gray-100 bg-gray-50 p-4">
-          <div className="flex items-end gap-2 rounded-2xl border border-gray-200 bg-white p-2 shadow-xs transition-all focus-within:border-brand-400 focus-within:shadow-md focus-within:ring-2 focus-within:ring-brand-100">
+          <div
+            className="rounded-2xl border border-gray-200 bg-white p-2 shadow-xs transition-all focus-within:border-brand-400 focus-within:shadow-md focus-within:ring-2 focus-within:ring-brand-100"
+            onDragOver={(e) => {
+              if (!selectedAccountId || !e.dataTransfer.types.includes('Files')) return;
+              e.preventDefault();
+            }}
+            onDrop={(e) => {
+              if (!selectedAccountId) return;
+              e.preventDefault();
+              if (e.dataTransfer.files.length) attachments.add(e.dataTransfer.files);
+            }}
+          >
+          <DraftAttachmentList draft={attachments} compact />
+          <div className="flex items-end gap-2">
             <button
               onClick={() => setLibraryOpen(true)}
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600 transition-all hover:bg-brand-100 hover:shadow-xs"
@@ -768,7 +813,11 @@ export function PanelChat() {
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask about this account..."
+              placeholder={
+                attachments.items.length
+                  ? 'Ask about the attached file...'
+                  : 'Ask about this account...'
+              }
               rows={1}
               className="min-h-[44px] flex-1 resize-none rounded-xl px-4 py-2.5 text-sm placeholder:text-gray-400 focus:outline-hidden"
               style={{
@@ -781,6 +830,11 @@ export function PanelChat() {
                 target.style.height = 'auto';
                 target.style.height = Math.min(target.scrollHeight, 100) + 'px';
               }}
+            />
+            <AttachButton
+              onPick={attachments.add}
+              disabled={!selectedAccountId}
+              className="h-10 w-9"
             />
             <button
               onClick={() => handleSend(inputValue)}
@@ -797,6 +851,7 @@ export function PanelChat() {
                 <Send className="h-5 w-5" />
               )}
             </button>
+          </div>
           </div>
           <p className="mt-2 text-center text-[10px] text-gray-400">
             AI can make mistakes. Verify important information.

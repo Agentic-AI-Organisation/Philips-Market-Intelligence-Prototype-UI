@@ -44,6 +44,7 @@ import {
   type SignalsTab,
 } from '~/components/columns/SignalsSheet';
 import { useStandardColumnVisibility } from '~/components/columns/useStandardColumnVisibility';
+import { SMART_COLUMNS_REFRESHED_EVENT } from '~/components/documents/events';
 import { SignalSubscriptionBell } from '~/components/notifications/SignalSubscriptionBell';
 import { useStandardSubscriptions } from '~/components/notifications/useStandardSubscriptions';
 
@@ -140,6 +141,13 @@ export function Accounts() {
         });
       });
   }, []);
+
+  // Prototype: reload cells after a simulated smart column refresh.
+  useEffect(() => {
+    const onRefreshed = () => void refetchSignals();
+    window.addEventListener(SMART_COLUMNS_REFRESHED_EVENT, onRefreshed);
+    return () => window.removeEventListener(SMART_COLUMNS_REFRESHED_EVENT, onRefreshed);
+  }, [refetchSignals]);
 
   // Per-user show/hide of standard smart columns (Signals → Standard Signals).
   const columnVisibility = useStandardColumnVisibility({

@@ -11,4 +11,5 @@
 import './researchApi';
 import './signalsApi';
 import './adminApi';
+import './documentsApi';
 import './chatApi';

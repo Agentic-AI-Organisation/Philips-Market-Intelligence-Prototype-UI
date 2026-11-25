@@ -1,5 +1,9 @@
-import { ShieldCheck } from 'lucide-react';
+import { Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+
+import { toast } from '~/components/admin/toast';
+import { SMART_COLUMNS_REFRESHED_EVENT } from '~/components/documents/events';
+import { axiosInstance } from '~/utils/apiClient';
 
 import { useAccount } from '~/prototype/msal';
 import { useRole } from '~/prototype/roles';
@@ -13,6 +17,27 @@ export function Topbar() {
   const account = useAccount();
   const { isAdmin, setIsAdmin } = useRole();
   const [open, setOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Prototype-only: runs the scheduled custom smart column refresh now, so
+  // document changes ("used from the next refresh") can be shown.
+  async function refreshSmartColumns() {
+    setRefreshing(true);
+    try {
+      await axiosInstance.post('/signals/generate-personal');
+      toast.success('Smart column refresh started', {
+        description: 'Custom smart columns update in about 8 seconds.',
+      });
+      window.setTimeout(() => {
+        window.dispatchEvent(new Event(SMART_COLUMNS_REFRESHED_EVENT));
+        setRefreshing(false);
+        toast.success('Smart columns refreshed');
+      }, 8_500);
+    } catch {
+      setRefreshing(false);
+      toast.error("Couldn't start the refresh");
+    }
+  }
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -67,6 +92,26 @@ export function Topbar() {
             <p className="px-2 pb-1 pt-1.5 text-xs text-gray-500">
               Turn off to see the app as a regular user: Settings is hidden
               and admin-only actions are denied.
+            </p>
+            <div className="my-2 border-t border-gray-100" />
+            <button
+              type="button"
+              onClick={() => void refreshSmartColumns()}
+              disabled={refreshing}
+              className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+            >
+              {refreshing ? (
+                <Loader2 size={16} className="animate-spin text-brand-600" aria-hidden="true" />
+              ) : (
+                <RefreshCw size={16} className="text-brand-600" aria-hidden="true" />
+              )}
+              <span className="flex-1">
+                {refreshing ? 'Refreshing smart columns…' : 'Refresh smart columns now'}
+              </span>
+            </button>
+            <p className="px-2 pb-1 pt-0.5 text-xs text-gray-500">
+              Simulates the scheduled refresh, so custom smart columns pick up
+              document changes.
             </p>
           </div>
         )}

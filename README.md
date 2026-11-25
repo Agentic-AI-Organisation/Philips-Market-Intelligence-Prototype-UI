@@ -44,3 +44,35 @@ npm run dev        # http://localhost:3000
 
    A CSS file that uses `@apply` needs `@reference "../../app/globals.css";` at the top.
 4. If the UI calls a new endpoint, add a mock handler in `src/mock/`.
+
+## Documents feature (branch `feature/documents-business`)
+
+The reduced feature set shown to the business. The full plan goes on a later `beta` branch.
+
+**Where it is**
+
+| Level | Where | Who |
+|---|---|---|
+| Account | Account page → **Documents** tab → "This account" | Everyone with the account |
+| Organization | **Settings → Documents** (admins upload/edit/delete); account page → Documents → "Organization" (everyone, with a "Use for me" switch) | Admins manage; everyone uses |
+| Chat | Paperclip (or drag and drop) in the Chat Assistant and the floating AI Assistant | The person chatting; that chat only |
+
+**Upload panel:**
+- File: PDF, Word, PowerPoint, Excel, CSV, text or image, up to 50 MB.
+- Name.
+- Optional "When to use" instructions.
+- Visibility: Private or Public (account documents only).
+- **Use in: Chat / Smart columns.** Smart columns means *all* custom smart columns. Users can't pick specific columns, and standard columns don't use documents.
+
+**Rules shown in the prototype**
+- Chat uses a change right away. Smart columns use it only from their next refresh: the "Smart columns · next refresh" chip.
+- Deleting a document, or switching it off, also reaches smart columns only at their next refresh.
+- An organization document feeds an account's column only where it mentions that account.
+- Chat attachments are extracted when the message is sent. The UI shows "Extracting contents from …", and the answer comes in about 4–5 s.
+- Attachments are never used outside that chat.
+- PDFs, text files and images open in a new tab; Office files download.
+
+**Prototype-only bits**
+- Text is really extracted from uploaded `.docx`, `.pptx`, `.xlsx`, `.csv`, `.txt` and `.md` files, so a demo can ask about a real file. PDF and image text is not extracted, and the chat says so.
+- Click the user name → **Refresh smart columns now**. This simulates the scheduled refresh, so custom columns pick up document changes. Look for "From document “…”" in the cells.
+- The seeded documents are synthetic samples on HCA (Acc_001), Sanford (Acc_002) and Mayo Clinic (Acc_010), plus three organization documents.

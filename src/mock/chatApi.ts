@@ -10,16 +10,19 @@
 
 import type { ChatSource } from '~/api/client';
 import type { ChatSession } from '~/api/chat';
+import type { ChatAttachment } from '~/api/documents';
 
 import { findAccount } from './data/accounts';
 import { answerFor, titleFor } from './data/chatAnswers';
+import { chatAttachments, type StoredAttachment } from './data/documents';
+import { documentAnswer } from './docAnswers';
 import { reply, route } from './server';
 import { bodyOf, queryOne, sleep, uuid } from './util';
 
 interface StoredMessage {
   role: 'user' | 'assistant';
   content: string;
-  metadata: { sources?: ChatSource[] } | null;
+  metadata: { sources?: ChatSource[]; attachments?: ChatAttachment[] } | null;
   created_at: string;
 }
 
@@ -33,6 +36,8 @@ interface StoredChat {
   pinned_at: string | null;
   active: boolean;
   messages: StoredMessage[];
+  /** Files attached in this chat — usable by this chat only. */
+  attachment_ids: string[];
 }
 
 const chats = new Map<string, StoredChat>();
@@ -44,10 +49,37 @@ function materializeTitle(chat: StoredChat) {
   }
 }
 
-function appendExchange(chat: StoredChat, question: string, at: number) {
-  const { answer, sources } = answerFor(chat.account_id, question);
+function publicAttachment(att: StoredAttachment): ChatAttachment {
+  return {
+    attachment_id: att.attachment_id,
+    file_name: att.file_name,
+    content_type: att.content_type,
+    size_bytes: att.size_bytes,
+  };
+}
+
+function appendExchange(
+  chat: StoredChat,
+  question: string,
+  at: number,
+  turnAttachments: StoredAttachment[] = []
+) {
+  const earlier = chat.attachment_ids
+    .map((id) => chatAttachments.get(id))
+    .filter((a): a is StoredAttachment => Boolean(a));
+  const { answer, sources } =
+    documentAnswer(chat.account_id, question, turnAttachments, earlier) ??
+    answerFor(chat.account_id, question);
+  chat.attachment_ids.push(...turnAttachments.map((a) => a.attachment_id));
   chat.messages.push(
-    { role: 'user', content: question, metadata: null, created_at: new Date(at).toISOString() },
+    {
+      role: 'user',
+      content: question,
+      metadata: turnAttachments.length
+        ? { attachments: turnAttachments.map(publicAttachment) }
+        : null,
+      created_at: new Date(at).toISOString(),
+    },
     {
       role: 'assistant',
       content: answer,
@@ -92,6 +124,7 @@ for (const seed of SEED_CHATS) {
     pinned_at: seed.pinnedHoursAgo ? new Date(Date.now() - seed.pinnedHoursAgo * HOUR).toISOString() : null,
     active: true,
     messages: [],
+    attachment_ids: [],
   };
   seed.questions.forEach((q, i) => appendExchange(chat, q, start + i * 5 * 60_000));
   chats.set(chat.chat_id, chat);
@@ -146,8 +179,19 @@ route(
     if (!str(body.user_id)) return missing('user_id', 'body');
     if (!str(body.session_id)) return missing('session_id', 'body');
 
-    // ~1.5–2.5 s total "thinking" time (route delay + jitter).
-    await sleep(Math.floor(Math.random() * 1000));
+    const attachmentIds = Array.isArray(body.attachment_ids)
+      ? body.attachment_ids.filter((id): id is string => typeof id === 'string')
+      : [];
+    const turnAttachments = attachmentIds
+      .map((id) => chatAttachments.get(id))
+      .filter((a): a is StoredAttachment => Boolean(a && a.account_id === accountId));
+    if (turnAttachments.length !== attachmentIds.length) {
+      return reply(404, { detail: 'Attachment not found' });
+    }
+
+    // ~1.5–2.5 s total "thinking" time (route delay + jitter), plus ~2.5 s
+    // to extract the contents of files attached to this message.
+    await sleep(Math.floor(Math.random() * 1000) + (turnAttachments.length ? 2500 : 0));
     if (req.signal?.aborted) {
       const error = new Error('canceled');
       error.name = 'CanceledError';
@@ -171,11 +215,12 @@ route(
         pinned_at: null,
         active: true,
         messages: [],
+        attachment_ids: [],
       };
       chats.set(chat.chat_id, chat);
     }
 
-    const { answer, sources } = appendExchange(chat, query, Date.now() - 1000);
+    const { answer, sources } = appendExchange(chat, query, Date.now() - 1000, turnAttachments);
     if (isNew || (chat.title === null && !chat.pending_title)) {
       // Title is generated in the background after the first turn.
       chat.pending_title = { value: titleFor(query, accountId), at: Date.now() + 2500 };
@@ -187,7 +232,10 @@ route(
     return {
       chat_id: chat.chat_id,
       answer,
-      sources: sources.map((s) => ({ ...s, source_type: dataSources[0] ?? 'external' })),
+      sources: sources.map((s) => ({
+        ...s,
+        source_type: s.document_id || s.attachment_id ? 'documents' : (dataSources[0] ?? 'external'),
+      })),
       data_sources: sources.length ? dataSources : [],
     };
   },

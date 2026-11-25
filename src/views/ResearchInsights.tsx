@@ -11,6 +11,7 @@ import {
   type RunState,
 } from '~/api/client';
 import { AccountHeader } from '~/components/AccountHeader';
+import { AccountDocuments } from '~/components/documents/DocumentsPanel';
 import { CategoryCard, hasCategoryData } from '~/components/OutputRenderer';
 import { PanelChat } from '~/components/PanelChat';
 import { SummaryPanel } from '~/components/SummaryPanel';
@@ -24,8 +25,9 @@ const RUNNING_POLL_INTERVAL_MS = 8000;
 const TRIGGER_WATCH_MAX_POLLS = 112;
 
 export function ResearchInsights() {
-  const { selectedAccountId } = useClientContext();
+  const { selectedAccountId, selectedAccountName } = useClientContext();
   const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get('tab') === 'documents' ? 'documents' : 'intelligence';
   const isSchedulingAdmin = useIsSchedulingAdmin();
   const isChatAdmin = useIsChatAdmin();
   // Same rule as the Settings menu: hidden only once the user is confirmed
@@ -232,15 +234,13 @@ export function ResearchInsights() {
               aria-label="Account sections"
               className="flex flex-wrap items-center gap-x-6 gap-y-2"
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected="true"
-                className="-mb-px border-b-2 border-brand-600 py-2 text-sm font-semibold whitespace-nowrap text-gray-900"
+              <AccountTab
+                active={activeTab === 'intelligence'}
+                onClick={() => setSearchParams({})}
               >
                 Intelligence
-              </button>
-              {['Opportunities', 'Contacts', 'Documents'].map((label) => (
+              </AccountTab>
+              {['Opportunities', 'Contacts'].map((label) => (
                 <button
                   key={label}
                   type="button"
@@ -253,9 +253,23 @@ export function ResearchInsights() {
                   {label}
                 </button>
               ))}
+              <AccountTab
+                active={activeTab === 'documents'}
+                onClick={() => setSearchParams({ tab: 'documents' })}
+              >
+                Documents
+              </AccountTab>
             </div>
           }
         />
+
+        {activeTab === 'documents' ? (
+          <AccountDocuments
+            key={selectedAccountId}
+            accountId={selectedAccountId}
+            accountName={selectedAccountName ?? 'this account'}
+          />
+        ) : (
 
         <div className="space-y-5 rounded-2xl border border-brand-100 bg-brand-50/30 p-4 sm:p-5">
           <div
@@ -336,9 +350,36 @@ export function ResearchInsights() {
               </div>
             ))}
         </div>
+        )}
       </div>
 
       <PanelChat />
     </>
+  );
+}
+
+function AccountTab({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={`-mb-px border-b-2 py-2 text-sm whitespace-nowrap transition-colors ${
+        active
+          ? 'border-brand-600 font-semibold text-gray-900'
+          : 'border-transparent font-medium text-gray-500 hover:border-gray-300 hover:text-gray-800'
+      }`}
+    >
+      {children}
+    </button>
   );
 }

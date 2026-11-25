@@ -131,6 +131,12 @@ export interface ChatSource {
   research_group: string;
   sub_requirement: string;
   recency: string;
+  /** Set when the source is an uploaded document (opens it). */
+  document_id?: string;
+  /** Set when the source is a file attached in this chat (opens it). */
+  attachment_id?: string;
+  /** File name of a document / attachment source (decides open vs download). */
+  file_name?: string;
 }
 
 export interface ChatResponse {

@@ -21,6 +21,7 @@ import { SavePromptDialog } from '~/components/PromptLibrary/SavePromptDialog';
 import { ConfirmDialog } from '~/components/admin/ConfirmDialog';
 import { Toaster } from '~/components/admin/Toasts';
 import { toast } from '~/components/admin/toast';
+import { useDraftAttachments } from '~/components/chat/attachments';
 import { ChatEmptyState } from '~/components/chat/ChatEmptyState';
 import { ChatSidebar } from '~/components/chat/ChatSidebar';
 import { Composer } from '~/components/chat/Composer';
@@ -47,6 +48,7 @@ function mapHistoryMessages(
     isUser: msg.role === 'user',
     timestamp: new Date(msg.created_at),
     sources: msg.role === 'assistant' ? msg.metadata?.sources : undefined,
+    attachments: msg.role === 'user' ? msg.metadata?.attachments : undefined,
   }));
 }
 
@@ -339,6 +341,12 @@ export function ChatAssistant() {
   const thread = activeChatId ? (threads[activeChatId] ?? []) : [];
   const locked = activeChatId !== null;
   const effectiveAccountId = activeSession?.account_id ?? accountId;
+  const attachments = useDraftAttachments(effectiveAccountId);
+  const clearAttachments = attachments.clear;
+  // Attachments belong to one chat: switching chats drops unsent ones.
+  useEffect(() => {
+    clearAttachments();
+  }, [activeChatId, clearAttachments]);
   const accountName =
     clients.find((c) => c.account_id === effectiveAccountId)?.hospital_name ??
     null;
@@ -475,7 +483,8 @@ export function ChatAssistant() {
 
   const handleSend = async (raw: string) => {
     const text = raw.trim();
-    if (!text) return;
+    if (!text || attachments.uploading) return;
+    const sentAttachments = attachments.ready;
     // Prevent double-sending in the SAME chat if it is already waiting for a
     // response (sent here, or still running from the AI Assistant window).
     if (isPendingForActiveChat) return;
@@ -514,7 +523,9 @@ export function ChatAssistant() {
       text,
       isUser: true,
       timestamp: new Date(),
+      attachments: sentAttachments.length ? sentAttachments : undefined,
     };
+    attachments.clear();
     setThreads((prev) => ({
       ...prev,
       [targetChatId]: [...(prev[targetChatId] ?? []), userMessage],
@@ -534,6 +545,9 @@ export function ChatAssistant() {
           session_id: sessionIdRef.current,
           query: text,
           chat_id: targetChatId,
+          attachment_ids: sentAttachments.length
+            ? sentAttachments.map((a) => a.attachment_id)
+            : undefined,
         },
         controller.signal
       );
@@ -815,6 +829,7 @@ export function ChatAssistant() {
               disabled={!effectiveAccountId || historyLoading}
               pending={isPendingForActiveChat}
               placeholder={composerPlaceholder}
+              attachments={attachments}
             />
           </div>
         ) : (
@@ -839,6 +854,7 @@ export function ChatAssistant() {
                 disabled={!effectiveAccountId || historyLoading}
                 pending={isPendingForActiveChat}
                 placeholder={composerPlaceholder}
+                attachments={attachments}
               />
             </div>
           </div>

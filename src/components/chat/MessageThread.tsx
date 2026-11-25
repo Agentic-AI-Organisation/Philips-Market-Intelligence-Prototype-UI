@@ -6,6 +6,7 @@ import type { ChatMessage } from '~/context/chatStore';
 
 import { ChatMarkdown } from '../ChatMarkdown';
 import { UserAvatar } from '../UserAvatar';
+import { MessageAttachments, PendingStatus } from './attachments';
 import { ChatSourceItem } from './ChatSourceItem';
 
 interface MessageThreadProps {
@@ -63,6 +64,8 @@ export function MessageThread({
   onSaveMessage,
 }: MessageThreadProps) {
   const endRef = useRef<HTMLDivElement>(null);
+  const lastUser = [...messages].reverse().find((m) => m.isUser);
+  const pendingFiles = (lastUser?.attachments ?? []).map((a) => a.file_name);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -83,8 +86,13 @@ export function MessageThread({
               >
                 <Bookmark size={14} />
               </button>
-              <div className="max-w-[80%] rounded-2xl rounded-br-sm bg-brand-600 px-4 py-3 text-sm leading-relaxed text-white shadow-xs shadow-brand-500/20">
-                <p className="whitespace-pre-wrap">{message.text}</p>
+              <div className="flex max-w-[80%] flex-col items-end">
+                {message.attachments && message.attachments.length > 0 && (
+                  <MessageAttachments attachments={message.attachments} />
+                )}
+                <div className="rounded-2xl rounded-br-sm bg-brand-600 px-4 py-3 text-sm leading-relaxed text-white shadow-xs shadow-brand-500/20">
+                  <p className="whitespace-pre-wrap">{message.text}</p>
+                </div>
               </div>
               <UserAvatar className="ml-3" />
             </div>
@@ -127,6 +135,7 @@ export function MessageThread({
                 <div className="h-2 w-2 animate-bounce rounded-full bg-brand-500 [animation-delay:-0.15s]" />
                 <div className="h-2 w-2 animate-bounce rounded-full bg-brand-500" />
               </div>
+              <PendingStatus key={lastUser?.id} fileNames={pendingFiles} />
             </div>
           </div>
         )}

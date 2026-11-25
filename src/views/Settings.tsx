@@ -1,5 +1,6 @@
 import {
   CalendarClock,
+  FileText,
   Lock,
   MessageSquareText,
   Radio,
@@ -21,6 +22,7 @@ const SECTIONS = [
   { id: 'research', label: 'Research configurations', icon: CalendarClock },
   { id: 'account-signals', label: 'Account Signals', icon: Radio },
   { id: 'system-prompts', label: 'System prompts', icon: MessageSquareText },
+  { id: 'documents', label: 'Documents', icon: FileText },
 ] as const;
 
 export function AccessDeniedPanel({ role }: { role: string }) {
