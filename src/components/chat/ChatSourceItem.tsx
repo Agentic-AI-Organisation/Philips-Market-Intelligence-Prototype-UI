@@ -1,0 +1,42 @@
+import { ExternalLink } from 'lucide-react';
+
+import type { ChatSource } from '~/api/client';
+import { sourceDetail, sourceUrl } from '~/utils/chatSources';
+
+/**
+ * One numbered source row. Shared by the floating AI Assistant (PanelChat)
+ * and the full-page Chat Assistant (MessageThread) so both show identical
+ * source information for the same conversation.
+ */
+export function ChatSourceItem({ source }: { source: ChatSource }) {
+  const url = sourceUrl(source);
+  const detail = sourceDetail(source);
+
+  return (
+    <div className="flex items-start gap-2 text-xs">
+      <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded bg-brand-50 text-[10px] font-bold text-brand-700">
+        {source.index}
+      </span>
+      <div className="min-w-0 flex-1">
+        {url ? (
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-1 font-medium text-slate-700 transition-colors hover:text-brand-600 hover:underline"
+          >
+            <span className="truncate">{source.title}</span>
+            <ExternalLink size={11} className="shrink-0" />
+          </a>
+        ) : (
+          <p className="font-medium text-slate-700">{source.title}</p>
+        )}
+        {detail && (
+          <p className="mt-0.5 break-words text-[11px] text-slate-400">
+            {detail}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

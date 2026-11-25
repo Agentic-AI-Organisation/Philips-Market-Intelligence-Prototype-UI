@@ -1,0 +1,84 @@
+@reference "../../app/globals.css";
+.chat-markdown h1 {
+  @apply mt-4 mb-2 text-lg font-bold text-gray-900;
+}
+.chat-markdown h2 {
+  @apply mt-3 mb-1.5 text-base font-bold text-gray-900;
+}
+.chat-markdown h3 {
+  @apply mt-3 mb-1 text-sm font-bold text-gray-900;
+}
+.chat-markdown h4,
+.chat-markdown h5,
+.chat-markdown h6 {
+  @apply mt-2 mb-1 text-sm font-semibold text-gray-800;
+}
+
+.chat-markdown p {
+  @apply mb-2 text-sm leading-relaxed;
+}
+.chat-markdown p:last-child {
+  @apply mb-0;
+}
+
+.chat-markdown strong {
+  @apply font-semibold;
+}
+.chat-markdown em {
+  @apply italic;
+}
+
+.chat-markdown a {
+  @apply text-brand-600 underline decoration-brand-100 underline-offset-2 transition-colors hover:text-brand-700 hover:decoration-brand-500;
+}
+
+.chat-markdown ul {
+  @apply my-1.5 list-disc pl-5;
+}
+.chat-markdown ol {
+  @apply my-1.5 list-decimal pl-5;
+}
+.chat-markdown li {
+  @apply mb-0.5 text-sm leading-relaxed;
+}
+.chat-markdown li:has(strong):last-child,
+.chat-markdown ol > li:last-child,
+.chat-markdown ul > li:last-child {
+  @apply mb-1;
+}
+.chat-markdown li > ul,
+.chat-markdown li > ol {
+  @apply my-0.5;
+}
+
+.chat-markdown blockquote {
+  @apply my-2 border-l-4 border-brand-100 bg-brand-50/50 py-1 pl-3 text-sm italic text-gray-600;
+}
+
+.chat-markdown code {
+  @apply rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs text-pink-600;
+}
+.chat-markdown pre {
+  @apply my-2 overflow-x-auto rounded-lg bg-gray-900 p-3;
+}
+.chat-markdown pre code {
+  @apply bg-transparent p-0 text-xs text-gray-100;
+}
+
+.chat-markdown table {
+  @apply my-0 border-collapse text-xs;
+}
+.chat-markdown th {
+  @apply border border-gray-200 bg-gray-50 px-2 py-1.5 text-left font-semibold text-gray-700;
+}
+.chat-markdown td {
+  @apply border border-gray-200 px-2 py-1.5 text-gray-600;
+}
+
+.chat-markdown hr {
+  @apply my-3 border-gray-200;
+}
+
+.chat-markdown .chat-md-error {
+  @apply rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600;
+}
