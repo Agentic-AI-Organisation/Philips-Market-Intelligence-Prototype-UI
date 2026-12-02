@@ -26,6 +26,33 @@ export const SUPPORTED_TYPES_LABEL = 'PDF, Word, PowerPoint, Excel, CSV, text or
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_FILE_LABEL = '50 MB';
 
+/** Documents upload panel only (not chat): several files or a zip at once. */
+export const UPLOAD_ACCEPT_ATTRIBUTE = `${ACCEPT_ATTRIBUTE},.zip`;
+export const MAX_ZIP_BYTES = 50 * 1024 * 1024;
+export const MAX_BATCH_FILES = 15;
+export const MAX_BATCH_BYTES = 500 * 1024 * 1024;
+
+const MIME_TYPES: Record<string, string> = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  csv: 'text/csv',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+};
+
+/** Content type for a supported file name (files taken out of a zip have none). */
+export function mimeType(fileName: string): string {
+  return MIME_TYPES[extensionOf(fileName)] ?? 'application/octet-stream';
+}
+
 export const KIND_LABEL: Record<FileKind, string> = {
   pdf: 'PDF',
   word: 'Word',

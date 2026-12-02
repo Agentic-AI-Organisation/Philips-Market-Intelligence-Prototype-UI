@@ -131,10 +131,11 @@ function useDocumentActions(
   const openUpload = () => setForm({ key: Date.now(), doc: null });
   const openEdit = (doc: AccountDocument) => setForm({ key: Date.now(), doc });
 
-  const onUpload = async (input: DocumentUploadInput) => {
+  const onUpload = async (input: DocumentUploadInput, options?: { silent?: boolean }) => {
     try {
       const created = await upload(input);
       setDocs((prev) => [created, ...(prev ?? [])]);
+      if (options?.silent) return;
       toast.success('Document uploaded', {
         description: `“${created.name}” is processing and will be ready in a few seconds.`,
       });
