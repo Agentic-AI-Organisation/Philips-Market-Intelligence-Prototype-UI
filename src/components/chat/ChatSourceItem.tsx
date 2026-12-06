@@ -1,6 +1,7 @@
-import { ExternalLink, FileText } from 'lucide-react';
+import { ExternalLink, FileText, StickyNote } from 'lucide-react';
 
 import type { ChatSource } from '~/api/client';
+import { Link } from '~/prototype/router';
 import { downloadSource } from '~/components/documents/openFile';
 import { sourceDetail, sourceUrl } from '~/utils/chatSources';
 
@@ -19,7 +20,16 @@ export function ChatSourceItem({ source }: { source: ChatSource }) {
         {source.index}
       </span>
       <div className="min-w-0 flex-1">
-        {source.document_id || source.attachment_id ? (
+        {source.note_id && source.account_id ? (
+          <Link
+            to={`/accounts/${encodeURIComponent(source.account_id)}?tab=notes&note=${encodeURIComponent(source.note_id)}`}
+            title="Open your note"
+            className="flex max-w-full items-center gap-1 text-left font-medium text-slate-700 transition-colors hover:text-brand-600 hover:underline"
+          >
+            <StickyNote size={11} className="shrink-0 text-amber-500" />
+            <span className="truncate">{source.title}</span>
+          </Link>
+        ) : source.document_id || source.attachment_id ? (
           <button
             type="button"
             onClick={() => void downloadSource(source)}

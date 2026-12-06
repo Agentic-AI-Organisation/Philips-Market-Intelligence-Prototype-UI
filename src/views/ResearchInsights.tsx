@@ -12,6 +12,7 @@ import {
 } from '~/api/client';
 import { AccountHeader } from '~/components/AccountHeader';
 import { AccountDocuments } from '~/components/documents/DocumentsPanel';
+import { AccountNotes } from '~/components/notes/NotesPanel';
 import { CategoryCard, hasCategoryData } from '~/components/OutputRenderer';
 import { PanelChat } from '~/components/PanelChat';
 import { SummaryPanel } from '~/components/SummaryPanel';
@@ -27,7 +28,9 @@ const TRIGGER_WATCH_MAX_POLLS = 112;
 export function ResearchInsights() {
   const { selectedAccountId, selectedAccountName } = useClientContext();
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = searchParams.get('tab') === 'documents' ? 'documents' : 'intelligence';
+  const tabParam = searchParams.get('tab');
+  const activeTab =
+    tabParam === 'documents' || tabParam === 'notes' ? tabParam : 'intelligence';
   const isSchedulingAdmin = useIsSchedulingAdmin();
   const isChatAdmin = useIsChatAdmin();
   // Same rule as the Settings menu: hidden only once the user is confirmed
@@ -259,11 +262,23 @@ export function ResearchInsights() {
               >
                 Documents
               </AccountTab>
+              <AccountTab
+                active={activeTab === 'notes'}
+                onClick={() => setSearchParams({ tab: 'notes' })}
+              >
+                Notes
+              </AccountTab>
             </div>
           }
         />
 
-        {activeTab === 'documents' ? (
+        {activeTab === 'notes' ? (
+          <AccountNotes
+            key={selectedAccountId}
+            accountId={selectedAccountId}
+            accountName={selectedAccountName ?? 'this account'}
+          />
+        ) : activeTab === 'documents' ? (
           <AccountDocuments
             key={selectedAccountId}
             accountId={selectedAccountId}

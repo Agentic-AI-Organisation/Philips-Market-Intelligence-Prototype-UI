@@ -137,6 +137,10 @@ export interface ChatSource {
   attachment_id?: string;
   /** File name of a document / attachment source (decides open vs download). */
   file_name?: string;
+  /** Set when the source is one of the user's own notes (opens it). */
+  note_id?: string;
+  /** Account of a note source, for the link to its Notes tab. */
+  account_id?: string;
 }
 
 export interface ChatResponse {

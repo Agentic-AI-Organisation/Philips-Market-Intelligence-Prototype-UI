@@ -16,6 +16,7 @@ import { findAccount } from './data/accounts';
 import { answerFor, titleFor } from './data/chatAnswers';
 import { chatAttachments, type StoredAttachment } from './data/documents';
 import { documentAnswer } from './docAnswers';
+import { combineAnswers, isNotesListQuestion, noteAnswer } from './noteAnswers';
 import { reply, route } from './server';
 import { bodyOf, queryOne, sleep, uuid } from './util';
 
@@ -67,9 +68,17 @@ function appendExchange(
   const earlier = chat.attachment_ids
     .map((id) => chatAttachments.get(id))
     .filter((a): a is StoredAttachment => Boolean(a));
+  // The user's own notes for this account are searched on every turn (except
+  // when the turn is about a file just attached); documents as before.
+  const notesPart =
+    turnAttachments.length > 0 ? null : noteAnswer(chat.account_id, question);
+  const docsPart = isNotesListQuestion(question)
+    ? null
+    : documentAnswer(chat.account_id, question, turnAttachments, earlier);
   const { answer, sources } =
-    documentAnswer(chat.account_id, question, turnAttachments, earlier) ??
-    answerFor(chat.account_id, question);
+    notesPart && docsPart
+      ? combineAnswers(notesPart, docsPart)
+      : (notesPart ?? docsPart ?? answerFor(chat.account_id, question));
   chat.attachment_ids.push(...turnAttachments.map((a) => a.attachment_id));
   chat.messages.push(
     {
@@ -234,7 +243,11 @@ route(
       answer,
       sources: sources.map((s) => ({
         ...s,
-        source_type: s.document_id || s.attachment_id ? 'documents' : (dataSources[0] ?? 'external'),
+        source_type: s.note_id
+          ? 'notes'
+          : s.document_id || s.attachment_id
+            ? 'documents'
+            : (dataSources[0] ?? 'external'),
       })),
       data_sources: sources.length ? dataSources : [],
     };
