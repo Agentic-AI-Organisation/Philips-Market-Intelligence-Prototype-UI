@@ -2,7 +2,7 @@ import { Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { toast } from '~/components/admin/toast';
-import { SMART_COLUMNS_REFRESHED_EVENT } from '~/components/documents/events';
+import { SMART_COLUMNS_REFRESHED_EVENT } from '~/prototype/events';
 import { axiosInstance } from '~/utils/apiClient';
 
 import { useAccount } from '~/prototype/msal';

@@ -1,16 +1,19 @@
 /**
- * research-api documents endpoints (account + organization documents) and
- * chatquery-api chat attachments. Uploads arrive as multipart FormData, like
- * the real API; text is extracted on upload (src/mock/fileText.ts).
+ * research-api documents endpoints (account + organization documents).
+ * Uploads arrive as multipart FormData, like the real API; text is extracted
+ * on upload (src/mock/fileText.ts) so chat answers can use it.
  */
 
-import type { DocumentFeature, DocumentVisibility } from '~/api/documents';
+import {
+  DEFAULT_UPLOAD_RULES,
+  type DocumentFeature,
+  type DocumentVisibility,
+} from '~/api/documents';
 import { PROTOTYPE_USER } from '~/prototype/roles';
 
 import { findAccount } from './data/accounts';
 import {
   canSee,
-  chatAttachments,
   documents,
   findDocument,
   isOwner,
@@ -21,7 +24,7 @@ import {
 } from './data/documents';
 import { extractText } from './fileText';
 import { notFound, reply, route, type MockRequest } from './server';
-import { CURRENT_USER, bodyOf, requireAdmin, unprocessable, uuid } from './util';
+import { CURRENT_USER, accountNotFound, bodyOf, requireAdmin, unprocessable, uuid } from './util';
 
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = new Set([
@@ -139,11 +142,13 @@ function editable(id: string): StoredDocument {
 
 route('research', 'GET', '/accounts/:accountId/documents', (req) => {
   const { accountId } = req.params;
-  if (!findAccount(accountId)) return notFound(`Account ${accountId} not found`);
-  return documents
+  if (!findAccount(accountId)) return accountNotFound(accountId);
+  return {
+    documents: documents
     .filter((d) => d.scope === 'account' && d.account_id === accountId && canSee(d))
     .sort(newestFirst)
-    .map(toApi);
+    .map(toApi),
+  };
 });
 
 route(
@@ -152,7 +157,7 @@ route(
   '/accounts/:accountId/documents',
   async (req) => {
     const { accountId } = req.params;
-    if (!findAccount(accountId)) return notFound(`Account ${accountId} not found`);
+    if (!findAccount(accountId)) return accountNotFound(accountId);
     return toApi(await createDocument(formOf(req), 'account', accountId));
   },
   { delayMs: 900 }
@@ -162,12 +167,18 @@ route(
 // Organization documents
 // ---------------------------------------------------------------------------
 
-route('research', 'GET', '/documents/organization', () =>
-  documents
+route('research', 'GET', '/documents/organization', () => ({
+  documents: documents
     .filter((d) => d.scope === 'organization' && canSee(d))
     .sort(newestFirst)
-    .map(toApi)
-);
+    .map(toApi),
+}));
+
+// The upload panel checks files against these limits.
+route('research', 'GET', '/documents/upload-rules', () => ({
+  ...DEFAULT_UPLOAD_RULES,
+  max_file_bytes: MAX_FILE_BYTES,
+}));
 
 route(
   'research',
@@ -223,44 +234,3 @@ route('research', 'GET', '/documents/:id/content', (req) => {
   if (!doc || !canSee(doc) || !doc.file) return notFound('Document not found');
   return typeof doc.file === 'function' ? doc.file() : doc.file;
 });
-
-// ---------------------------------------------------------------------------
-// chatquery-api: chat attachments (chat-only, extracted straight away)
-// ---------------------------------------------------------------------------
-
-route(
-  'chat',
-  'POST',
-  '/chat-attachments',
-  async (req) => {
-    const form = formOf(req);
-    const file = validFile(form);
-    const accountId = form.get('account_id');
-    if (typeof accountId !== 'string' || !accountId) {
-      return unprocessable('Field required', ['body', 'account_id']);
-    }
-    const attachment = {
-      attachment_id: `att-${uuid()}`,
-      account_id: accountId,
-      file_name: file.name,
-      content_type: mimeFor(file),
-      size_bytes: file.size,
-      text: await extractText(file, file.name),
-      file,
-    };
-    chatAttachments.set(attachment.attachment_id, attachment);
-    return {
-      attachment_id: attachment.attachment_id,
-      file_name: attachment.file_name,
-      content_type: attachment.content_type,
-      size_bytes: attachment.size_bytes,
-    };
-  },
-  { delayMs: 700 }
-);
-
-route('chat', 'GET', '/chat-attachments/:id/content', (req) => {
-  const att = chatAttachments.get(req.params.id);
-  return att ? att.file : notFound('Attachment not found');
-});
-

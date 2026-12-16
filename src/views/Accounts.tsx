@@ -16,9 +16,11 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { SMART_COLUMNS_REFRESHED_EVENT } from '~/prototype/events';
 import { useNavigate } from '~/prototype/router';
 
 import { api, ApiError, type ClientSummary } from '~/api/client';
+import { fetchSignalDeepDiveQuery } from '~/api/deepDive';
 import { personalSignalsApi, type PersonalSignal } from '~/api/personalSignals';
 import { personalSignalsFromRows } from '~/api/personalSignalsMapping';
 import {
@@ -34,6 +36,7 @@ import {
 } from '~/api/signals';
 import { standardColumnPreferencesApi } from '~/api/standardColumnPreferences';
 import { AccountLogo } from '~/components/AccountLogo';
+import { CitedText } from '~/components/CitedText';
 import { ConfirmDialog } from '~/components/admin/ConfirmDialog';
 import { Sheet } from '~/components/admin/Sheet';
 import { Toaster } from '~/components/admin/Toasts';
@@ -44,11 +47,19 @@ import {
   type SignalsTab,
 } from '~/components/columns/SignalsSheet';
 import { useStandardColumnVisibility } from '~/components/columns/useStandardColumnVisibility';
-import { SMART_COLUMNS_REFRESHED_EVENT } from '~/components/documents/events';
+import { DeepDiveButton } from '~/components/deepDive/DeepDiveButton';
+import { useDeepDive } from '~/components/deepDive/useDeepDive';
 import { SignalSubscriptionBell } from '~/components/notifications/SignalSubscriptionBell';
 import { useStandardSubscriptions } from '~/components/notifications/useStandardSubscriptions';
+import { Pagination } from '~/components/pagination/Pagination';
+import { isInCitationTooltip } from '~/utils/citationLink';
+import { extractCitations, labelSources } from '~/utils/citations';
 
 const PAGE_SIZE = 20;
+/** Frozen Account column: a little wider than the signal columns. */
+const ACCOUNT_COL_WIDTH = 260;
+/** Signal columns share the rest of the width; below this they scroll. */
+const SIGNAL_COL_MIN_WIDTH = 220;
 const SEARCH_DEBOUNCE_MS = 300;
 
 export function Accounts() {
@@ -276,7 +287,7 @@ export function Accounts() {
     setDropTarget(null);
   };
 
-  // Column title -> its prompt, from the GET /signal-columns rows (every
+  // Column title -> its prompt, from the GET /personal-signals rows (every
   // row carries signal_prompt, standard and personal alike).
   const promptByTitle = useMemo(() => {
     const map = new Map<string, string>();
@@ -329,17 +340,6 @@ export function Accounts() {
     refetchSignals();
     subscriptions.reload();
   }
-  // Everything a new title must not clash with: every column in the table
-  // plus standard columns the user has hidden.
-  const existingTitles = useMemo(
-    () =>
-      new Set([
-        ...signalColumns(signals ?? []),
-        ...columnVisibility.options.map((o) => o.title),
-      ]),
-    [signals, columnVisibility.options]
-  );
-
   // Email-notification bells for every signed-in user, admins included —
   // each user only ever changes their own subscriptions.
   const subscriptions = useStandardSubscriptions();
@@ -372,21 +372,21 @@ export function Accounts() {
   const end = Math.min(page * PAGE_SIZE, total);
 
   return (
-    // Content sits 30px from each edge: main's px-6 (24px) + this mx (6px).
-    <div className="mx-1.5 flex flex-col gap-5">
+    // Side gutter comes from Layout's <main> (16px), like every page.
+    <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-3">
         <div className="relative min-w-0 flex-1">
           <Search
-            size={16}
+            size={14}
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-gray-400"
+            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-gray-400"
           />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search accounts…"
             aria-label="Search accounts"
-            className="h-10 w-full max-w-xs rounded-lg border border-gray-300 bg-white pr-3 pl-9 text-sm text-gray-900 outline-hidden placeholder:text-gray-400 focus:border-brand-500"
+            className="h-8 w-full max-w-xs rounded-lg border border-gray-300 bg-white pr-3 pl-8 text-xs text-gray-900 outline-hidden placeholder:text-gray-400 focus:border-brand-500"
           />
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -396,9 +396,9 @@ export function Accounts() {
             onClick={() =>
               setSignalsPanel({ open: true, tab: 'custom', editing: null })
             }
-            className="flex h-10 items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium text-gray-700 outline-hidden hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-brand-500"
+            className="flex h-8 items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-medium text-gray-700 outline-hidden hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-brand-500"
           >
-            <Columns3 size={16} aria-hidden="true" />
+            <Columns3 size={14} aria-hidden="true" />
             Columns
           </button>
         </div>
@@ -431,13 +431,18 @@ export function Accounts() {
           <div className="overflow-x-auto">
             <table
               className="w-full table-fixed text-left"
-              style={{ minWidth: `${(columns.length + 1) * 280}px` }}
+              style={{
+                minWidth: `${ACCOUNT_COL_WIDTH + columns.length * SIGNAL_COL_MIN_WIDTH}px`,
+              }}
             >
               <thead>
                 <tr className="border-b border-gray-100 bg-gray-50 text-sm font-semibold text-gray-700">
                   <th
-                    style={{ width: 280, minWidth: 280 }}
-                    className="sticky left-0 z-20 bg-gray-50 px-5 py-2.5 shadow-[inset_-1px_0_0_0_#f3f4f6]"
+                    style={{
+                      width: ACCOUNT_COL_WIDTH,
+                      minWidth: ACCOUNT_COL_WIDTH,
+                    }}
+                    className="sticky left-0 z-20 bg-gray-50 px-5 py-2.5 shadow-[inset_-1px_0_0_0_rgb(var(--color-gray-100))]"
                   >
                     Account
                   </th>
@@ -528,7 +533,6 @@ export function Accounts() {
                     return (
                       <th
                         key={type}
-                        style={{ width: 280, minWidth: 280 }}
                         draggable={canDrag}
                         onDragStart={(e) => {
                           setDragging(type);
@@ -629,14 +633,17 @@ export function Accounts() {
                   })}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-100">
+              <tbody className="rise-in-stagger divide-y divide-gray-100">
                 {rows.map((row) => (
                   // bg-white on the row so the sticky first cell has an
                   // opaque, hover-reactive background (bg-inherit).
                   <tr key={row.accountId} className="bg-white hover:bg-gray-50">
                     <td
-                      style={{ width: 280, minWidth: 280 }}
-                      className="sticky left-0 z-10 bg-inherit px-5 py-3 align-top shadow-[inset_-1px_0_0_0_#f3f4f6]"
+                      style={{
+                        width: ACCOUNT_COL_WIDTH,
+                        minWidth: ACCOUNT_COL_WIDTH,
+                      }}
+                      className="sticky left-0 z-10 bg-inherit px-5 py-3 align-top shadow-[inset_-1px_0_0_0_rgb(var(--color-gray-100))]"
                     >
                       <button
                         type="button"
@@ -645,7 +652,7 @@ export function Accounts() {
                             `/accounts/${encodeURIComponent(row.accountId)}`
                           )
                         }
-                        // Hover shows the full name (the cell truncates it).
+                        // Hover shows the full name (the cell clamps it to two lines).
                         title={row.name}
                         // Dev label: exposes the id in DevTools/screen readers
                         // without rendering it on screen.
@@ -656,9 +663,9 @@ export function Accounts() {
                           accountId={row.accountId}
                           name={row.name}
                           hasLogo={row.hasLogo}
-                          size={24}
+                          size={32}
                         />
-                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-brand-600 underline">
+                        <span className="line-clamp-2 min-w-0 flex-1 text-sm font-semibold break-words text-brand-600 underline">
                           {row.name}
                         </span>
                       </button>
@@ -676,7 +683,6 @@ export function Accounts() {
                         return (
                           <td
                             key={type}
-                            style={{ width: 280, minWidth: 280 }}
                             className={`${divider}px-4 py-3 align-top`}
                           >
                             <span className="text-xs text-gray-400">
@@ -689,7 +695,6 @@ export function Accounts() {
                         <SignalCell
                           key={type}
                           type={type}
-                          cell={cell}
                           preview={preview}
                           divider={divider}
                           onExpand={(anchorEl, anchor) => {
@@ -712,38 +717,23 @@ export function Accounts() {
           </div>
         )}
         {!loading && !error && total > 0 && (
-          <div className="flex items-center justify-between border-t border-gray-100 px-4 py-2.5 text-xs text-gray-500">
-            <span>
-              Showing {start}-{end} of {total.toLocaleString()} accounts
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={page <= 1 || loading}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="rounded-lg border border-gray-200 px-3 py-1 font-medium text-gray-600 outline-hidden hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Previous
-              </button>
-              <span>
-                Page {page} of {pageCount}
-              </span>
-              <button
-                type="button"
-                disabled={page >= pageCount || loading}
-                onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
-                className="rounded-lg border border-gray-200 px-3 py-1 font-medium text-gray-600 outline-hidden hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Next
-              </button>
-            </div>
-          </div>
+          <Pagination
+            page={page}
+            totalPages={pageCount}
+            total={total}
+            rangeStart={start}
+            rangeEnd={end}
+            noun="accounts"
+            busy={loading}
+            onPageChange={(p) => setPage(Math.min(pageCount, Math.max(1, p)))}
+          />
         )}
       </div>
 
       {signalDialog && (
         <SignalListPopover
           key={`${signalDialog.accountId}::${signalDialog.type}`}
+          accountId={signalDialog.accountId}
           accountName={signalDialog.name}
           signalType={signalDialog.type}
           items={signalDialog.items}
@@ -758,7 +748,6 @@ export function Accounts() {
         tab={signalsPanel.tab}
         onTabChange={(tab) => setSignalsPanel((s) => ({ ...s, tab }))}
         editing={signalsPanel.editing}
-        existingTitles={existingTitles}
         onClose={() => setSignalsPanel((s) => ({ ...s, open: false }))}
         onSaved={() => {
           refetchSignals();
@@ -845,15 +834,15 @@ export function Accounts() {
   );
 }
 
+// Every cell with content can be expanded (short ones too), for the full
+// text with its citations and the Deep dive action.
 function SignalCell({
   type,
-  cell,
   preview,
   divider,
   onExpand,
 }: {
   type: string;
-  cell: AccountSignal[];
   preview: string;
   divider: string;
   onExpand: (
@@ -861,88 +850,36 @@ function SignalCell({
     anchor: { top: number; bottom: number; left: number; right: number }
   ) => void;
 }) {
-  const textRef = useRef<HTMLParagraphElement>(null);
-  const [isTruncated, setIsTruncated] = useState(() => {
-    return (
-      preview.includes('...') ||
-      preview.includes('…') ||
-      preview.length > 90 ||
-      preview.includes('\n')
-    );
-  });
-
-  useEffect(() => {
-    const el = textRef.current;
-    if (!el) return;
-
-    const checkTruncated = () => {
-      if (el.clientHeight > 0) {
-        // Line-clamp adds '...' when scrollHeight exceeds clientHeight
-        setIsTruncated(
-          el.scrollHeight > el.clientHeight + 1 ||
-            preview.includes('...') ||
-            preview.includes('…')
-        );
-      } else {
-        setIsTruncated(
-          preview.includes('...') ||
-            preview.includes('…') ||
-            preview.length > 90 ||
-            preview.includes('\n')
-        );
-      }
-    };
-
-    checkTruncated();
-
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(checkTruncated);
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-    window.addEventListener('resize', checkTruncated);
-    return () => window.removeEventListener('resize', checkTruncated);
-  }, [preview]);
-
-  const canExpand = isTruncated || cell.length > 1;
-
   return (
-    <td
-      style={{ width: 280, minWidth: 280 }}
-      className={`${divider}px-4 py-3 align-top`}
-    >
+    <td className={`${divider}px-4 py-3 align-top`}>
       <div className="group relative flex w-full min-w-0 flex-col gap-0.5">
-        <p
-          ref={textRef}
-          className="line-clamp-2 text-xs break-words text-gray-800"
-        >
+        <p className="line-clamp-3 text-xs break-words text-gray-800">
           {preview}
         </p>
-        {canExpand && (
-          <button
-            type="button"
-            aria-label={`Expand ${signalTypeLabel(type)} signal`}
-            onClick={(e) => {
-              const td = e.currentTarget.closest('td') ?? e.currentTarget;
-              const r = td.getBoundingClientRect();
-              onExpand(td, {
-                top: r.top,
-                bottom: r.bottom,
-                left: r.left,
-                right: r.right,
-              });
-            }}
-            className="absolute top-0 right-0 rounded-md border border-gray-200 bg-white p-1 text-gray-500 opacity-0 shadow-xs transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:text-gray-900"
-          >
-            <Expand size={14} />
-          </button>
-        )}
+        <button
+          type="button"
+          aria-label={`Expand ${signalTypeLabel(type)} signal`}
+          onClick={(e) => {
+            const td = e.currentTarget.closest('td') ?? e.currentTarget;
+            const r = td.getBoundingClientRect();
+            onExpand(td, {
+              top: r.top,
+              bottom: r.bottom,
+              left: r.left,
+              right: r.right,
+            });
+          }}
+          className="absolute top-0 right-0 rounded-md border border-gray-200 bg-white p-1 text-gray-500 opacity-0 shadow-xs transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:text-gray-900"
+        >
+          <Expand size={14} />
+        </button>
       </div>
     </td>
   );
 }
 
 function SignalListPopover({
+  accountId,
   accountName,
   signalType,
   items,
@@ -950,6 +887,7 @@ function SignalListPopover({
   anchor,
   onClose,
 }: {
+  accountId: string;
   accountName: string;
   signalType: string;
   items: AccountSignal[];
@@ -971,6 +909,21 @@ function SignalListPopover({
   };
   const closeRef = useRef(requestClose);
   closeRef.current = requestClose;
+
+  // Same Deep dive as a Home insight. The backend builds the question from
+  // the cell's newest result (the one the cell shows), by its id; a
+  // negative id is a standard signal, which the backend resolves itself.
+  const deepDive = useDeepDive(onClose);
+  const startDeepDive = () =>
+    deepDive.start(async () => {
+      const [latest] = items;
+      if (!latest) throw new Error('This cell has no result to deep-dive.');
+      const query = await fetchSignalDeepDiveQuery({
+        signal_id: latest.id,
+        account_id: accountId,
+      });
+      return { accountId, query };
+    });
 
   useEffect(() => {
     const id = requestAnimationFrame(() => setVisible(true));
@@ -1015,7 +968,13 @@ function SignalListPopover({
       if (e.key === 'Escape') requestClose();
     };
     const onPointerDown = (e: PointerEvent) => {
-      if (!panelRef.current?.contains(e.target as Node)) requestClose();
+      // A citation's tooltip is portalled outside the panel; clicking its
+      // link isn't an outside click.
+      if (
+        !panelRef.current?.contains(e.target as Node) &&
+        !isInCitationTooltip(e.target)
+      )
+        requestClose();
     };
     document.addEventListener('keydown', onKey);
     document.addEventListener('pointerdown', onPointerDown);
@@ -1056,15 +1015,30 @@ function SignalListPopover({
             {signalTypeLabel(signalType)}
           </h2>
         </div>
-        <button
-          type="button"
-          onClick={requestClose}
-          aria-label="Close signals panel"
-          className="shrink-0 rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
-        >
-          <X size={14} />
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <DeepDiveButton
+            size="sm"
+            busy={deepDive.busy}
+            onClick={() => void startDeepDive()}
+          />
+          <button
+            type="button"
+            onClick={requestClose}
+            aria-label="Close signals panel"
+            className="shrink-0 rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+          >
+            <X size={14} />
+          </button>
+        </div>
       </div>
+      {deepDive.error && (
+        <p
+          role="alert"
+          className="mx-2.5 mt-2 shrink-0 rounded-md border border-red-200 bg-red-50 px-2 py-1.5 text-xs text-red-700"
+        >
+          {deepDive.error}
+        </p>
+      )}
       <ul className="min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto p-2.5">
         {items.map((item) => (
           <li
@@ -1181,232 +1155,16 @@ export function hasSignalChange(
   return true;
 }
 
-interface ExtractedSignalSource {
-  index: number;
-  url: string;
-  title?: string;
-}
-
-function parseSignalItem(item: AccountSignal): {
-  bodyText: string;
-  sources: ExtractedSignalSource[];
-} {
-  const fullText = signalText(item);
-  let bodyText = fullText;
-  const sourcesMap = new Map<string, ExtractedSignalSource>();
-
-  const addSource = (urlCandidate: string, title?: string) => {
-    if (!urlCandidate || typeof urlCandidate !== 'string') return;
-    let url = urlCandidate.trim();
-    url = url.replace(/^\[+|\]+$/g, '').replace(/[),;.\s]+$/, '');
-    if (!url) return;
-    if (!/^https?:\/\//i.test(url)) {
-      if (/^(www\.|[a-zA-Z0-9-]+\.[a-zA-Z]{2,})/i.test(url)) {
-        url = `https://${url}`;
-      }
-    }
-    if (!sourcesMap.has(url)) {
-      sourcesMap.set(url, {
-        index: sourcesMap.size + 1,
-        url,
-        title: title?.trim() || url,
-      });
-    }
-  };
-
-  // 1. Direct fields: sources, citations, source
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const anyItem = item as any;
-  const directSources = anyItem.sources ?? anyItem.citations ?? anyItem.source;
-  if (Array.isArray(directSources)) {
-    for (const s of directSources) {
-      if (typeof s === 'string') {
-        const urls = s.match(/https?:\/\/[^\s,]+/gi);
-        if (urls) {
-          for (const u of urls) addSource(u);
-        } else {
-          addSource(s);
-        }
-      } else if (s && typeof s === 'object') {
-        const u = s.url || s.link || s.uri || s.source;
-        if (typeof u === 'string') addSource(u, s.title || s.source);
-      }
-    }
-  } else if (typeof directSources === 'string' && directSources.trim()) {
-    const urls = directSources.match(/https?:\/\/[^\s,]+/gi);
-    if (urls) {
-      for (const u of urls) addSource(u);
-    } else {
-      addSource(directSources);
-    }
-  }
-
-  // 2. Extract and remove markdown citation links like [1](https://...) or [1] (https://...)
-  bodyText = bodyText.replace(
-    /\[(\d+)\]\s*\((https?:\/\/[^\s)]+)\)/gi,
-    (_m, idxStr, url) => {
-      addSource(url);
-      return `[${idxStr}]`;
-    }
+// Sources on the signal itself (sources/citations/source) plus any cited in
+// its text — see utils/citations.ts.
+function parseSignalItem(item: AccountSignal) {
+  const anyItem = item as unknown as Record<string, unknown>;
+  const { bodyText, sources } = extractCitations(
+    signalText(item),
+    anyItem.sources ?? anyItem.citations ?? anyItem.source
   );
-
-  // 3. Extract and remove standalone parenthesized URLs like (https://...)
-  bodyText = bodyText.replace(/\s*\((https?:\/\/[^\s)]+)\)/gi, (_m, url) => {
-    addSource(url);
-    return '';
-  });
-
-  // 4. Trailing "Source:" / "Sources:" section in body text
-  const sourceHeadingRegex =
-    /(?:(?:\r?\n)+|\s+)(?:Sources?|References?)\s*:\s*([\s\S]+)$/i;
-  const headingMatch = bodyText.match(sourceHeadingRegex);
-  if (headingMatch && headingMatch.index !== undefined) {
-    const sectionText = headingMatch[1];
-    const urls = sectionText.match(/https?:\/\/[^\s)\]]+/gi);
-    if (urls && urls.length > 0) {
-      bodyText = bodyText.slice(0, headingMatch.index).trim();
-      for (const u of urls) addSource(u);
-    } else {
-      const domains = sectionText.match(
-        /(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}[^\s)\]]*/gi
-      );
-      if (domains && domains.length > 0) {
-        bodyText = bodyText.slice(0, headingMatch.index).trim();
-        for (const d of domains) addSource(d);
-      }
-    }
-  }
-
-  // 5. Numbered URL list at the end
-  const numberedListRegex = /(?:(?:\r?\n)+\s*\d+\.\s+https?:\/\/[^\s]+)+$/i;
-  const numListMatch = bodyText.match(numberedListRegex);
-  if (numListMatch && numListMatch.index !== undefined) {
-    const sectionText = numListMatch[0];
-    const urls = sectionText.match(/https?:\/\/[^\s)\]]+/gi);
-    if (urls && urls.length > 0) {
-      bodyText = bodyText.slice(0, numListMatch.index).trim();
-      for (const u of urls) addSource(u);
-    }
-  }
-
-  // 6. Fallback if no sources found yet: look for raw URLs
-  if (sourcesMap.size === 0) {
-    const allUrls = bodyText.match(/https?:\/\/[^\s)\]]+/gi);
-    if (allUrls && allUrls.length > 0) {
-      for (const u of allUrls) addSource(u);
-    }
-  }
-
-  return {
-    bodyText,
-    sources: Array.from(sourcesMap.values()),
-  };
-}
-
-const SUPERSCRIPT_MAP: Record<string, number> = {
-  '¹': 1,
-  '²': 2,
-  '³': 3,
-  '⁴': 4,
-  '⁵': 5,
-  '⁶': 6,
-  '⁷': 7,
-  '⁸': 8,
-  '⁹': 9,
-};
-
-function renderFormattedBody(
-  text: string,
-  sources: ExtractedSignalSource[]
-): React.ReactNode {
-  // Tokenize for [1], [2], unicode superscripts ¹ ², markdown links [title](url), or raw URLs
-  const tokenRegex =
-    /(\[(\d+)\]|([¹²³⁴⁵⁶⁷⁸⁹])|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s)\]]+))/g;
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = tokenRegex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
-    }
-
-    const citationIdx = match[2]
-      ? parseInt(match[2], 10)
-      : match[3]
-        ? SUPERSCRIPT_MAP[match[3]]
-        : null;
-
-    if (citationIdx !== null) {
-      // Citation badge: small lavender pill in superscript matching design system
-      const targetSource =
-        sources.find((s) => s.index === citationIdx) ??
-        sources[citationIdx - 1] ??
-        sources[0];
-
-      if (targetSource?.url) {
-        parts.push(
-          <a
-            key={`cite-${match.index}`}
-            href={targetSource.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="mx-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded bg-brand-100 px-1 align-super text-[10px] font-bold text-brand-700 no-underline transition-colors hover:bg-brand-200"
-            title={targetSource.title || targetSource.url}
-          >
-            {citationIdx}
-          </a>
-        );
-      } else {
-        parts.push(
-          <span
-            key={`cite-${match.index}`}
-            className="mx-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded bg-brand-100 px-1 align-super text-[10px] font-bold text-brand-700"
-          >
-            {citationIdx}
-          </span>
-        );
-      }
-    } else if (match[4] && match[5]) {
-      // Markdown link [title](url) — never show raw URL text
-      parts.push(
-        <a
-          key={`md-${match.index}`}
-          href={match[5]}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-brand-600 underline hover:text-brand-800"
-        >
-          {match[4]}
-        </a>
-      );
-    } else if (match[6]) {
-      // Bare URL: hide raw URL text and render as clean citation badge
-      const bareUrl = match[6];
-      const targetSource = sources.find((s) => s.url === bareUrl);
-      const label = targetSource ? targetSource.index : 1;
-      parts.push(
-        <a
-          key={`url-${match.index}`}
-          href={bareUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="mx-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded bg-brand-100 px-1 align-super text-[10px] font-bold text-brand-700 no-underline transition-colors hover:bg-brand-200"
-          title={bareUrl}
-        >
-          {label}
-        </a>
-      );
-    }
-
-    lastIndex = match.index + match[0].length;
-  }
-
-  if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
-  }
-
-  return parts.length > 0 ? parts : text;
+  // Each badge's hover tooltip shows its source category, as on insights.
+  return { bodyText, sources: labelSources(sources, item.citation_sources) };
 }
 
 function SignalItemContent({ item }: { item: AccountSignal }) {
@@ -1416,7 +1174,7 @@ function SignalItemContent({ item }: { item: AccountSignal }) {
     <div className="min-w-0 px-3 py-2">
       {bodyText ? (
         <p className="text-xs leading-snug text-gray-700 break-words [overflow-wrap:anywhere]">
-          {renderFormattedBody(bodyText, sources)}
+          <CitedText text={bodyText} sources={sources} />
         </p>
       ) : (
         <p className="text-xs text-gray-400">No description.</p>

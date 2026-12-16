@@ -1,3 +1,4 @@
+import { BellOff, BellRing } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -11,6 +12,17 @@ import { ApiError } from '~/api/client';
 import { toast } from '~/components/admin/toast';
 
 const NO_ACCESS_TITLE = "You don't have access to notification settings";
+
+/**
+ * Subscribe/unsubscribe feedback is a prominent (coloured) toast, shown only
+ * briefly. Errors are prominent too but keep the default duration (they may
+ * carry a Retry action).
+ */
+export const SUBSCRIPTION_TOAST_MS = 2500;
+const SUCCESS_TOAST = {
+  variant: 'prominent',
+  duration: SUBSCRIPTION_TOAST_MS,
+} as const;
 
 function isNoAccess(err: unknown): boolean {
   // These endpoints need the acc_int.user role (not admin) — a missing role
@@ -88,30 +100,44 @@ export function useOptimisticToggle<T>(options: Options<T>) {
       try {
         const saved = await commit(item, next);
         if (mountedRef.current) setEnabledFor(key, saved);
-        toast.success(
-          saved ? `Subscribed to ${label}` : `Unsubscribed from ${label}`
-        );
+        if (saved) {
+          toast.success(`Subscribed to ${label}`, {
+            description: `You'll get email updates for ${label}.`,
+            icon: BellRing,
+            ...SUCCESS_TOAST,
+          });
+        } else {
+          toast.info(`Unsubscribed from ${label}`, {
+            description: `You won't get email updates for ${label}.`,
+            icon: BellOff,
+            ...SUCCESS_TOAST,
+          });
+        }
       } catch (err) {
         if (mountedRef.current) setEnabledFor(key, previous);
         const retry = { label: 'Retry', onClick: () => void toggle(key, next) };
         if (isNoAccess(err)) {
           toast.error(NO_ACCESS_TITLE, {
             description: 'Ask your administrator for access.',
+            variant: 'prominent',
           });
         } else if (err instanceof ApiError && err.status === 404) {
           toast.error(`${label} is no longer available`, {
             description: 'The list has been refreshed.',
+            variant: 'prominent',
           });
           if (mountedRef.current) onNotFound();
         } else if (err instanceof ApiError && err.status === 0) {
           toast.error("Couldn't reach the server", {
             description: `Your subscription to ${label} wasn't changed.`,
             action: retry,
+            variant: 'prominent',
           });
         } else {
           toast.error("Couldn't update subscription", {
             description: err instanceof Error ? err.message : undefined,
             action: retry,
+            variant: 'prominent',
           });
         }
       } finally {

@@ -25,6 +25,11 @@ interface SearchableSelectProps {
   ariaLabel?: string;
   leadingIcon?: React.ReactNode;
   clearable?: boolean;
+  /**
+   * Show the selected option's hint next to its label on the closed button
+   * (default true). Hints always show in the option list.
+   */
+  showSelectedHint?: boolean;
 }
 
 interface DropPos {
@@ -54,6 +59,7 @@ export function SearchableSelect({
   ariaLabel,
   leadingIcon,
   clearable,
+  showSelectedHint = true,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -159,7 +165,7 @@ export function SearchableSelect({
           <span className={`truncate ${selected ? '' : 'text-gray-400'}`}>
             {selected?.label ?? placeholder}
           </span>
-          {selected?.hint && (
+          {showSelectedHint && selected?.hint && (
             <span className="shrink-0 text-xs text-gray-400">
               {selected.hint}
             </span>
@@ -187,7 +193,10 @@ export function SearchableSelect({
               <X size={12} />
             </span>
           )}
-          <ChevronDown size={14} className="shrink-0 text-gray-400 transition-transform duration-150" />
+          <ChevronDown
+            size={14}
+            className="shrink-0 text-gray-400 transition-transform duration-150"
+          />
         </span>
       </button>
 
@@ -204,7 +213,7 @@ export function SearchableSelect({
               width: pos.width,
               zIndex: 650,
             }}
-            className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl ring-1 ring-black/5"
+            className="animate-popover-in overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl ring-1 ring-black/5"
           >
             <div className="border-b border-slate-100 p-2 bg-slate-50/50">
               <input
@@ -218,7 +227,9 @@ export function SearchableSelect({
             </div>
             <ul className="max-h-64 overflow-y-auto py-1" role="listbox">
               {filtered.length === 0 && (
-                <li className="px-3 py-2 text-xs text-slate-400">{emptyText}</li>
+                <li className="px-3 py-2 text-xs text-slate-400">
+                  {emptyText}
+                </li>
               )}
               {filtered.map((option) => {
                 const active = option.value === value;
@@ -238,7 +249,9 @@ export function SearchableSelect({
                     >
                       <Check
                         size={14}
-                        className={active ? 'opacity-100 text-brand-600' : 'opacity-0'}
+                        className={
+                          active ? 'opacity-100 text-brand-600' : 'opacity-0'
+                        }
                       />
                       <span className="min-w-0 flex-1 truncate">
                         {option.label}

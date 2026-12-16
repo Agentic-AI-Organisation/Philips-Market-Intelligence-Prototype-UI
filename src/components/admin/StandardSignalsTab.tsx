@@ -8,6 +8,7 @@ import {
   buildStandardSignalUpdate,
   sortStandardSignals,
 } from '~/api/standardSignalsMapping';
+import { LoadingIndicator } from '~/components/LoadingIndicator';
 import { AccessDeniedPanel } from '~/views/Settings';
 import {
   SCHEDULING_ADMIN_ROLE,
@@ -158,6 +159,7 @@ export function StandardSignalsTab() {
         </p>
       ) : loading && !signals ? (
         <div className="flex flex-col gap-3">
+          <LoadingIndicator label="Loading smart columns…" />
           {Array.from({ length: 3 }).map((_, i) => (
             <div
               key={i}
@@ -186,7 +188,7 @@ export function StandardSignalsTab() {
           </button>
         </div>
       ) : (
-        <ul className="flex flex-col gap-3">
+        <ul className="rise-in-stagger flex flex-col gap-3">
           {sorted.map((row) => {
             const pending = pendingIds.has(row.id);
             return (
@@ -332,8 +334,13 @@ function StandardSignalForm({
       onSaved();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
+        // A 409 can be a duplicate title or a duplicate prompt — show the
+        // backend's reason instead of assuming it was the title.
+        const generic = !err.message || /status code \d+/.test(err.message);
         setServerError(
-          `A smart column named “${title.trim()}” already exists. Choose a different title.`
+          generic
+            ? 'A standard column with this title or prompt already exists. Use a different title or prompt.'
+            : err.message
         );
       } else if (err instanceof ApiError && err.status === 404) {
         toast.error('This smart column no longer exists');

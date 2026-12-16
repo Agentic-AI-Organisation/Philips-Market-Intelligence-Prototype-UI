@@ -16,6 +16,8 @@ export interface MockRequestConfig {
   responseType?: string;
   transformResponse?: unknown;
   signal?: AbortSignal;
+  /** Called with 100% once the mock has "received" the body (uploads). */
+  onUploadProgress?: (event: { loaded: number; total?: number }) => void;
 }
 
 export interface MockResponse<T> {
@@ -46,6 +48,14 @@ function createMockInstance(service: MockService) {
     config: MockRequestConfig
   ): Promise<MockResponse<T>> {
     const method = (config.method ?? 'get').toUpperCase();
+    if (config.onUploadProgress && config.data instanceof FormData) {
+      // No real network: report the upload in a few steps so progress bars move.
+      const total = 100;
+      for (const loaded of [20, 55, 85, 100]) {
+        config.onUploadProgress({ loaded, total });
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+    }
     const result = await handleMockRequest(service, {
       method,
       url: config.url ?? '/',

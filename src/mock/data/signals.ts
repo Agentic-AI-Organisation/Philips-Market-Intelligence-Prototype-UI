@@ -142,7 +142,7 @@ export const standardSubscriptions = new Map<number, boolean>([
 
 const DAY_MS = 86_400_000;
 
-function factFor(p: AccountProfile, title: string): DatedFact | undefined {
+export function factFor(p: AccountProfile, title: string): DatedFact | undefined {
   switch (title) {
     case 'C-Suite Change':
       return p.leadership[0];
@@ -194,6 +194,8 @@ function genericOutput(p: AccountProfile, title: string, prompt: string): string
 export interface SignalCell {
   output: string | null;
   updated_at: string;
+  /** Citation url -> source category, for cited outputs. */
+  citation_sources?: Record<string, string>;
 }
 
 /** signal_output + timestamp for one (account, column). */
@@ -219,7 +221,12 @@ export function signalCell(
     if (!p.named && hash(`${accountId}:${title}:has`) % 3 === 0) {
       return { output: null, updated_at };
     }
-    return { output: sentence(fact), updated_at };
+    // Cited like research-agent's output: [n](url) plus its source category.
+    return {
+      output: `${sentence(fact)} [1](${fact.url})`,
+      updated_at,
+      citation_sources: { [fact.url]: `External research: ${fact.source}` },
+    };
   }
   return { output: genericOutput(p, title, prompt), updated_at };
 }

@@ -1,182 +1,126 @@
+/*
+ * Prototype stylesheet: the real UI's src/tailwind.css + tailwind.config.js,
+ * ported to Tailwind 4. Colours, radii, shadows and motion come from the
+ * design tokens in src/styles/tokens.css (copied unchanged from the real UI).
+ *
+ * The tokens are RGB channels (`--color-brand-600: 0 87 184`), so the theme
+ * below wraps them in rgb(). `inline reference` keeps Tailwind from emitting
+ * its own --color-* variables, which would overwrite the tokens.
+ */
 @import 'tailwindcss';
-@import 'tw-animate-css';
-@import 'shadcn/tailwind.css';
+@import '../src/styles/tokens.css';
 
-@custom-variant dark (&:is(.dark *));
-
-@theme inline {
-  /* The real UI uses Tailwind's default system font stack and its own
-     indigo "brand" scale (tailwind.config.js) — mirrored here. */
+@theme inline reference {
+  /* Tailwind's default system font stack, as in the real UI. */
   --font-sans: ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
-  --color-brand-50: #eef2ff;
-  --color-brand-100: #e0e7ff;
-  --color-brand-200: #c7d2fe;
-  --color-brand-500: #6366f1;
-  --color-brand-600: #4f46e5;
-  --color-brand-700: #4338ca;
-  --color-brand-800: #3730a3;
-  --color-success: var(--success);
-  --color-success-foreground: var(--success-foreground);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
-  --color-chart-1: var(--chart-1);
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
-  --color-destructive: var(--destructive);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-card-foreground: var(--card-foreground);
-  --color-card: var(--card);
-  --color-foreground: var(--foreground);
-  --color-background: var(--background);
-  /* Radii left at Tailwind's defaults so ported real-UI classes
-     (rounded-lg / rounded-xl) render at the same size as in the real app. */
+
+  /* Colour scales (tailwind.config.js: brand/primary, gray/slate, status
+     colours and their Tailwind aliases, categorical accents). */
+  --color-brand-50: rgb(var(--color-brand-50)); --color-brand-100: rgb(var(--color-brand-100)); --color-brand-200: rgb(var(--color-brand-200)); --color-brand-300: rgb(var(--color-brand-300)); --color-brand-400: rgb(var(--color-brand-400)); --color-brand-500: rgb(var(--color-brand-500));
+  --color-brand-600: rgb(var(--color-brand-600)); --color-brand-700: rgb(var(--color-brand-700)); --color-brand-800: rgb(var(--color-brand-800)); --color-brand-900: rgb(var(--color-brand-900)); --color-brand-950: rgb(var(--color-brand-950));
+  --color-primary-50: rgb(var(--color-brand-50)); --color-primary-100: rgb(var(--color-brand-100)); --color-primary-200: rgb(var(--color-brand-200)); --color-primary-300: rgb(var(--color-brand-300)); --color-primary-400: rgb(var(--color-brand-400)); --color-primary-500: rgb(var(--color-brand-500));
+  --color-primary-600: rgb(var(--color-brand-600)); --color-primary-700: rgb(var(--color-brand-700)); --color-primary-800: rgb(var(--color-brand-800)); --color-primary-900: rgb(var(--color-brand-900)); --color-primary-950: rgb(var(--color-brand-950));
+  --color-gray-50: rgb(var(--color-gray-50)); --color-gray-100: rgb(var(--color-gray-100)); --color-gray-200: rgb(var(--color-gray-200)); --color-gray-300: rgb(var(--color-gray-300)); --color-gray-400: rgb(var(--color-gray-400)); --color-gray-500: rgb(var(--color-gray-500));
+  --color-gray-600: rgb(var(--color-gray-600)); --color-gray-700: rgb(var(--color-gray-700)); --color-gray-800: rgb(var(--color-gray-800)); --color-gray-900: rgb(var(--color-gray-900)); --color-gray-950: rgb(var(--color-gray-950));
+  --color-slate-50: rgb(var(--color-gray-50)); --color-slate-100: rgb(var(--color-gray-100)); --color-slate-200: rgb(var(--color-gray-200)); --color-slate-300: rgb(var(--color-gray-300)); --color-slate-400: rgb(var(--color-gray-400)); --color-slate-500: rgb(var(--color-gray-500));
+  --color-slate-600: rgb(var(--color-gray-600)); --color-slate-700: rgb(var(--color-gray-700)); --color-slate-800: rgb(var(--color-gray-800)); --color-slate-900: rgb(var(--color-gray-900)); --color-slate-950: rgb(var(--color-gray-950));
+  --color-success-50: rgb(var(--color-success-50)); --color-success-100: rgb(var(--color-success-100)); --color-success-200: rgb(var(--color-success-200)); --color-success-300: rgb(var(--color-success-300)); --color-success-400: rgb(var(--color-success-400)); --color-success-500: rgb(var(--color-success-500));
+  --color-success-600: rgb(var(--color-success-600)); --color-success-700: rgb(var(--color-success-700)); --color-success-800: rgb(var(--color-success-800)); --color-success-900: rgb(var(--color-success-900)); --color-success-950: rgb(var(--color-success-950));
+  --color-green-50: rgb(var(--color-success-50)); --color-green-100: rgb(var(--color-success-100)); --color-green-200: rgb(var(--color-success-200)); --color-green-300: rgb(var(--color-success-300)); --color-green-400: rgb(var(--color-success-400)); --color-green-500: rgb(var(--color-success-500));
+  --color-green-600: rgb(var(--color-success-600)); --color-green-700: rgb(var(--color-success-700)); --color-green-800: rgb(var(--color-success-800)); --color-green-900: rgb(var(--color-success-900)); --color-green-950: rgb(var(--color-success-950));
+  --color-emerald-50: rgb(var(--color-success-50)); --color-emerald-100: rgb(var(--color-success-100)); --color-emerald-200: rgb(var(--color-success-200)); --color-emerald-300: rgb(var(--color-success-300)); --color-emerald-400: rgb(var(--color-success-400)); --color-emerald-500: rgb(var(--color-success-500));
+  --color-emerald-600: rgb(var(--color-success-600)); --color-emerald-700: rgb(var(--color-success-700)); --color-emerald-800: rgb(var(--color-success-800)); --color-emerald-900: rgb(var(--color-success-900)); --color-emerald-950: rgb(var(--color-success-950));
+  --color-danger-50: rgb(var(--color-danger-50)); --color-danger-100: rgb(var(--color-danger-100)); --color-danger-200: rgb(var(--color-danger-200)); --color-danger-300: rgb(var(--color-danger-300)); --color-danger-400: rgb(var(--color-danger-400)); --color-danger-500: rgb(var(--color-danger-500));
+  --color-danger-600: rgb(var(--color-danger-600)); --color-danger-700: rgb(var(--color-danger-700)); --color-danger-800: rgb(var(--color-danger-800)); --color-danger-900: rgb(var(--color-danger-900)); --color-danger-950: rgb(var(--color-danger-950));
+  --color-red-50: rgb(var(--color-danger-50)); --color-red-100: rgb(var(--color-danger-100)); --color-red-200: rgb(var(--color-danger-200)); --color-red-300: rgb(var(--color-danger-300)); --color-red-400: rgb(var(--color-danger-400)); --color-red-500: rgb(var(--color-danger-500));
+  --color-red-600: rgb(var(--color-danger-600)); --color-red-700: rgb(var(--color-danger-700)); --color-red-800: rgb(var(--color-danger-800)); --color-red-900: rgb(var(--color-danger-900)); --color-red-950: rgb(var(--color-danger-950));
+  --color-warning-50: rgb(var(--color-warning-50)); --color-warning-100: rgb(var(--color-warning-100)); --color-warning-200: rgb(var(--color-warning-200)); --color-warning-300: rgb(var(--color-warning-300)); --color-warning-400: rgb(var(--color-warning-400)); --color-warning-500: rgb(var(--color-warning-500));
+  --color-warning-600: rgb(var(--color-warning-600)); --color-warning-700: rgb(var(--color-warning-700)); --color-warning-800: rgb(var(--color-warning-800)); --color-warning-900: rgb(var(--color-warning-900)); --color-warning-950: rgb(var(--color-warning-950));
+  --color-amber-50: rgb(var(--color-warning-50)); --color-amber-100: rgb(var(--color-warning-100)); --color-amber-200: rgb(var(--color-warning-200)); --color-amber-300: rgb(var(--color-warning-300)); --color-amber-400: rgb(var(--color-warning-400)); --color-amber-500: rgb(var(--color-warning-500));
+  --color-amber-600: rgb(var(--color-warning-600)); --color-amber-700: rgb(var(--color-warning-700)); --color-amber-800: rgb(var(--color-warning-800)); --color-amber-900: rgb(var(--color-warning-900)); --color-amber-950: rgb(var(--color-warning-950));
+  --color-info-50: rgb(var(--color-info-50)); --color-info-100: rgb(var(--color-info-100)); --color-info-200: rgb(var(--color-info-200)); --color-info-300: rgb(var(--color-info-300)); --color-info-400: rgb(var(--color-info-400)); --color-info-500: rgb(var(--color-info-500));
+  --color-info-600: rgb(var(--color-info-600)); --color-info-700: rgb(var(--color-info-700)); --color-info-800: rgb(var(--color-info-800)); --color-info-900: rgb(var(--color-info-900)); --color-info-950: rgb(var(--color-info-950));
+  --color-sky-50: rgb(var(--color-sky-50)); --color-sky-100: rgb(var(--color-sky-100)); --color-sky-200: rgb(var(--color-sky-200)); --color-sky-300: rgb(var(--color-sky-300)); --color-sky-400: rgb(var(--color-sky-400)); --color-sky-500: rgb(var(--color-sky-500));
+  --color-sky-600: rgb(var(--color-sky-600)); --color-sky-700: rgb(var(--color-sky-700)); --color-sky-800: rgb(var(--color-sky-800)); --color-sky-900: rgb(var(--color-sky-900)); --color-sky-950: rgb(var(--color-sky-950));
+  --color-violet-50: rgb(var(--color-violet-50)); --color-violet-100: rgb(var(--color-violet-100)); --color-violet-200: rgb(var(--color-violet-200)); --color-violet-300: rgb(var(--color-violet-300)); --color-violet-400: rgb(var(--color-violet-400)); --color-violet-500: rgb(var(--color-violet-500));
+  --color-violet-600: rgb(var(--color-violet-600)); --color-violet-700: rgb(var(--color-violet-700)); --color-violet-800: rgb(var(--color-violet-800)); --color-violet-900: rgb(var(--color-violet-900)); --color-violet-950: rgb(var(--color-violet-950));
+  --color-orange-50: rgb(var(--color-orange-50)); --color-orange-100: rgb(var(--color-orange-100)); --color-orange-200: rgb(var(--color-orange-200)); --color-orange-300: rgb(var(--color-orange-300)); --color-orange-400: rgb(var(--color-orange-400)); --color-orange-500: rgb(var(--color-orange-500));
+  --color-orange-600: rgb(var(--color-orange-600)); --color-orange-700: rgb(var(--color-orange-700)); --color-orange-800: rgb(var(--color-orange-800)); --color-orange-900: rgb(var(--color-orange-900)); --color-orange-950: rgb(var(--color-orange-950));
+  --color-blue-50: rgb(var(--color-blue-50)); --color-blue-100: rgb(var(--color-blue-100)); --color-blue-200: rgb(var(--color-blue-200)); --color-blue-300: rgb(var(--color-blue-300)); --color-blue-400: rgb(var(--color-blue-400)); --color-blue-500: rgb(var(--color-blue-500));
+  --color-blue-600: rgb(var(--color-blue-600)); --color-blue-700: rgb(var(--color-blue-700)); --color-blue-800: rgb(var(--color-blue-800)); --color-blue-900: rgb(var(--color-blue-900)); --color-blue-950: rgb(var(--color-blue-950));
+  --color-rose-50: rgb(var(--color-rose-50)); --color-rose-100: rgb(var(--color-rose-100)); --color-rose-200: rgb(var(--color-rose-200)); --color-rose-300: rgb(var(--color-rose-300)); --color-rose-400: rgb(var(--color-rose-400)); --color-rose-500: rgb(var(--color-rose-500));
+  --color-rose-600: rgb(var(--color-rose-600)); --color-rose-700: rgb(var(--color-rose-700)); --color-rose-800: rgb(var(--color-rose-800)); --color-rose-900: rgb(var(--color-rose-900)); --color-rose-950: rgb(var(--color-rose-950));
+  --color-teal-50: rgb(var(--color-teal-50)); --color-teal-100: rgb(var(--color-teal-100)); --color-teal-200: rgb(var(--color-teal-200)); --color-teal-300: rgb(var(--color-teal-300)); --color-teal-400: rgb(var(--color-teal-400)); --color-teal-500: rgb(var(--color-teal-500));
+  --color-teal-600: rgb(var(--color-teal-600)); --color-teal-700: rgb(var(--color-teal-700)); --color-teal-800: rgb(var(--color-teal-800)); --color-teal-900: rgb(var(--color-teal-900)); --color-teal-950: rgb(var(--color-teal-950));
+  --color-cyan-50: rgb(var(--color-cyan-50)); --color-cyan-100: rgb(var(--color-cyan-100)); --color-cyan-200: rgb(var(--color-cyan-200)); --color-cyan-300: rgb(var(--color-cyan-300)); --color-cyan-400: rgb(var(--color-cyan-400)); --color-cyan-500: rgb(var(--color-cyan-500));
+  --color-cyan-600: rgb(var(--color-cyan-600)); --color-cyan-700: rgb(var(--color-cyan-700)); --color-cyan-800: rgb(var(--color-cyan-800)); --color-cyan-900: rgb(var(--color-cyan-900)); --color-cyan-950: rgb(var(--color-cyan-950));
+  /* Semantic roles */
+  --color-canvas: rgb(var(--color-canvas));
+  --color-surface: rgb(var(--color-surface));
+  --color-surface-muted: rgb(var(--color-surface-muted));
+  --color-ink: rgb(var(--color-ink));
+  --color-ink-secondary: rgb(var(--color-ink-secondary));
+  --color-ink-muted: rgb(var(--color-ink-muted));
+  --color-ink-inverse: rgb(var(--color-ink-inverse));
+  --color-line: rgb(var(--color-line));
+  --color-line-strong: rgb(var(--color-line-strong));
+  --color-focus: rgb(var(--color-focus));
+
+  /* Shape & depth */
+  --radius-control: var(--radius-control);
+  --radius-card: var(--radius-card);
+  --radius-dialog: var(--radius-dialog);
+  --shadow-card: var(--shadow-card);
+  --shadow-raised: var(--shadow-raised);
+  --shadow-overlay: var(--shadow-overlay);
+
+  /* Motion */
+  --transition-duration-fast: var(--motion-fast);
+  --transition-duration-base: var(--motion-base);
+  --transition-duration-slow: var(--motion-slow);
+  --ease-standard: var(--ease-standard);
+  --ease-emphasized: var(--ease-emphasized);
+
+  --animate-fade-in: fade-in var(--motion-base) var(--ease-standard) backwards;
+  --animate-fade-out: fade-out var(--motion-fast) var(--ease-standard) forwards;
+  --animate-tab-in: fade-in-up var(--motion-slow) var(--ease-emphasized) backwards;
+  --animate-popover-in: popover-in var(--motion-base) var(--ease-emphasized) backwards;
+  --animate-collapse-in: collapse-in var(--motion-base) var(--ease-standard) backwards;
 }
 
-:root {
-  color-scheme: light;
-  --background: oklch(0.984 0.003 264);
-  --foreground: oklch(0.21 0.02 265);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.21 0.02 265);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.21 0.02 265);
-  --primary: oklch(0.457 0.215 277);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.962 0.018 272);
-  --secondary-foreground: oklch(0.4 0.18 277);
-  --muted: oklch(0.967 0.004 264);
-  --muted-foreground: oklch(0.52 0.02 264);
-  --accent: oklch(0.962 0.018 272);
-  --accent-foreground: oklch(0.4 0.18 277);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.925 0.006 264);
-  --input: oklch(0.9 0.008 264);
-  --ring: oklch(0.457 0.215 277);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-  --success: oklch(0.56 0.14 155);
-  --success-foreground: oklch(0.96 0.04 155);
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
-
-.dark {
-  color-scheme: dark;
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+@keyframes fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
-
-@media (prefers-color-scheme: dark) {
-  :root:not(.light) {
-    color-scheme: dark;
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --sidebar: oklch(0.205 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
-    --sidebar-primary: oklch(0.488 0.243 264.376);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: oklch(0.556 0 0);
-  }
+@keyframes fade-in-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
 }
-
-@layer base {
-  * {
-    @apply border-border outline-ring/50;
-  }
-  body {
-    @apply bg-background text-foreground;
-  }
+@keyframes popover-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes collapse-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 /* ---------------------------------------------------------------------------
-   Ported from the real UI's src/tailwind.css, plus Tailwind v3 → v4 parity
-   rules so the ported components look the same as in the real app.
+   Tailwind v3 → v4 parity, so ported components look as in the real app.
    --------------------------------------------------------------------------- */
-
 @layer base {
+  /* v3 default border colour (gray-200) instead of v4's currentColor. */
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: rgb(var(--color-gray-200));
+  }
   /* Tailwind v4 no longer gives buttons a pointer cursor; v3 (real UI) did. */
   button:not(:disabled),
   [role='button']:not(:disabled) {
@@ -185,11 +129,123 @@
   /* v3 placeholder colour (gray-400) instead of v4's currentColor/50%. */
   input::placeholder,
   textarea::placeholder {
-    color: var(--color-gray-400);
+    color: rgb(var(--color-gray-400));
   }
+}
+
+/* ---------------------------------------------------------------------------
+   From the real UI's src/tailwind.css.
+   --------------------------------------------------------------------------- */
+
+
+@layer base {
   body {
-    background-color: #fff;
-    color: #000;
+    @apply bg-canvas text-ink antialiased;
+  }
+
+  /*
+   * One feel for every control. Hover colour changes fade instead of
+   * snapping, and a button dips 1px while pressed. A component's own
+   * `transition-*` utility still wins, because utilities come after base.
+   * `translate` is its own CSS property, so the press adds to a button's
+   * Tailwind transform (e.g. -translate-y-1/2) instead of replacing it.
+   */
+  button,
+  a,
+  [role='tab'],
+  [role='menuitem'],
+  [role='option'] {
+    transition-property:
+      color, background-color, border-color, text-decoration-color, fill,
+      stroke, opacity, box-shadow, translate;
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--ease-standard);
+  }
+  button:not(:disabled):not([role='tab']):active {
+    translate: 0 1px;
+  }
+}
+
+/*
+ * Reusable building blocks for new UI. They only use design tokens, so a new
+ * page gets the app's look without choosing colours:
+ *
+ *   <button class="btn btn-primary">Save</button>
+ *   <div class="card p-5">…</div>
+ *   <input class="input" />
+ *   <span class="badge badge-success">Active</span>
+ *
+ * Utility classes still win over these, so a one-off tweak stays possible.
+ */
+@layer components {
+  /* Buttons: 36px high, 8px radius, visible focus ring, dimmed when disabled. */
+  .btn {
+    @apply inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-control px-4 text-sm font-medium outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-sm {
+    @apply h-8 px-3;
+  }
+  .btn-primary {
+    @apply bg-brand-600 text-ink-inverse shadow-card hover:bg-brand-700 active:bg-brand-800 disabled:hover:bg-brand-600;
+  }
+  .btn-secondary {
+    @apply border border-line bg-surface text-ink shadow-card hover:bg-gray-50 active:bg-gray-100 disabled:hover:bg-surface;
+  }
+  .btn-ghost {
+    @apply text-ink-secondary hover:bg-gray-100 hover:text-ink active:bg-gray-200;
+  }
+  .btn-danger {
+    @apply bg-danger-600 text-ink-inverse shadow-card hover:bg-danger-700 active:bg-danger-800 disabled:hover:bg-danger-600;
+  }
+
+  /* Surfaces */
+  .card {
+    @apply rounded-card border border-line bg-surface shadow-card;
+  }
+  .popover {
+    @apply rounded-card border border-line bg-surface shadow-raised;
+  }
+  .dialog {
+    @apply rounded-dialog bg-surface shadow-overlay;
+  }
+
+  /* Form fields: 36px high, blue focus border. */
+  .input {
+    @apply block h-9 w-full rounded-control border border-line bg-surface px-3 text-sm text-ink outline-hidden transition-colors placeholder:text-gray-400 hover:border-line-strong focus:border-focus focus:ring-2 focus:ring-focus/20 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-ink-muted;
+  }
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-ink;
+  }
+
+  /* Badges */
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset;
+  }
+  .badge-neutral {
+    @apply bg-gray-100 text-gray-700 ring-gray-500/20;
+  }
+  .badge-primary {
+    @apply bg-brand-50 text-brand-700 ring-brand-600/20;
+  }
+  .badge-success {
+    @apply bg-success-50 text-success-700 ring-success-600/20;
+  }
+  .badge-warning {
+    @apply bg-warning-50 text-warning-800 ring-warning-600/25;
+  }
+  .badge-danger {
+    @apply bg-danger-50 text-danger-700 ring-danger-600/20;
+  }
+  .badge-info {
+    @apply bg-info-50 text-info-700 ring-info-600/20;
+  }
+
+  /* Underlined tabs: blue active indicator, grey inactive. */
+  .tab {
+    @apply -mb-px inline-flex items-center gap-2 border-b-2 border-transparent px-1 pb-3 text-sm font-medium text-ink-secondary outline-hidden transition-colors hover:border-line-strong hover:text-ink focus-visible:text-ink;
+  }
+  .tab-active {
+    @apply border-brand-600 text-brand-700 hover:border-brand-600 hover:text-brand-700;
   }
 }
 
@@ -201,37 +257,186 @@ body {
   overflow-x: clip;
 }
 
+/* Overlay transitions for the scheduling admin sheets and dialogs.
+   Transform/opacity only (GPU-cheap); disabled under reduced motion. */
 @keyframes overlay-fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 @keyframes overlay-fade-out {
-  from { opacity: 1; }
-  to { opacity: 0; }
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
 }
 @keyframes sheet-slide-in {
-  from { transform: translateX(100%); }
-  to { transform: translateX(0); }
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
 }
 @keyframes sheet-slide-out {
-  from { transform: translateX(0); }
-  to { transform: translateX(100%); }
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
 }
 @keyframes dialog-pop-in {
-  from { opacity: 0; transform: scale(0.96) translateY(4px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
 }
 @keyframes dialog-pop-out {
-  from { opacity: 1; transform: scale(1) translateY(0); }
-  to { opacity: 0; transform: scale(0.96) translateY(4px); }
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
 }
 
-.overlay-enter { animation: overlay-fade-in 200ms ease-out; }
-.overlay-exit { animation: overlay-fade-out 180ms ease-in; animation-fill-mode: forwards; }
-.sheet-enter { animation: sheet-slide-in 250ms cubic-bezier(0.32, 0.72, 0, 1); }
-.sheet-exit { animation: sheet-slide-out 180ms ease-in; animation-fill-mode: forwards; }
-.dialog-enter { animation: dialog-pop-in 150ms ease-out; }
-.dialog-exit { animation: dialog-pop-out 150ms ease-in; animation-fill-mode: forwards; }
+.overlay-enter {
+  animation: overlay-fade-in 200ms ease-out;
+}
+.overlay-exit {
+  animation: overlay-fade-out 180ms ease-in;
+  animation-fill-mode: forwards;
+}
+.sheet-enter {
+  animation: sheet-slide-in 250ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.sheet-exit {
+  animation: sheet-slide-out 180ms ease-in;
+  animation-fill-mode: forwards;
+}
+.dialog-enter {
+  animation: dialog-pop-in 150ms ease-out;
+}
+.dialog-exit {
+  animation: dialog-pop-out 150ms ease-in;
+  animation-fill-mode: forwards;
+}
+
+/* Chat history sidebar. Opening: it grows from the rail's width. Closing:
+   the list fades out while the sidebar shrinks to the rail's width, then
+   the rail takes its place. Only after a user toggle, never on page load.
+   Width animates so the chat beside it moves with it instead of jumping. */
+@keyframes chat-sidebar-expand {
+  from {
+    width: 3.5rem;
+  }
+}
+@keyframes chat-sidebar-collapse {
+  to {
+    width: 3.5rem;
+  }
+}
+@keyframes chat-sidebar-content-out {
+  to {
+    opacity: 0;
+  }
+}
+.chat-sidebar-expand {
+  overflow: hidden;
+  animation: chat-sidebar-expand var(--motion-slow) var(--ease-emphasized);
+}
+.chat-sidebar-collapse {
+  overflow: hidden;
+  pointer-events: none;
+  animation: chat-sidebar-collapse var(--motion-slow) var(--ease-emphasized)
+    forwards;
+}
+.chat-sidebar-collapse > * {
+  animation: chat-sidebar-content-out var(--motion-fast) var(--ease-standard)
+    forwards;
+}
+
+/* Loaded data rises into place from below.
+     .rise-in          one block (e.g. a summary card)
+     .rise-in-stagger  a list: each child rises a little after the one before,
+                       so the list fills in top to bottom.
+   Plays when an element first appears (data loaded, next page, new rows);
+   re-sorting or refreshing rows that are already on screen doesn't replay it.
+   `backwards` keeps delayed items hidden until their turn. */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.rise-in,
+.rise-in-stagger > * {
+  animation: rise-in var(--motion-enter) var(--ease-emphasized) backwards;
+}
+.rise-in-stagger > :nth-child(2) {
+  animation-delay: calc(var(--motion-stagger) * 1);
+}
+.rise-in-stagger > :nth-child(3) {
+  animation-delay: calc(var(--motion-stagger) * 2);
+}
+.rise-in-stagger > :nth-child(4) {
+  animation-delay: calc(var(--motion-stagger) * 3);
+}
+.rise-in-stagger > :nth-child(5) {
+  animation-delay: calc(var(--motion-stagger) * 4);
+}
+.rise-in-stagger > :nth-child(6) {
+  animation-delay: calc(var(--motion-stagger) * 5);
+}
+.rise-in-stagger > :nth-child(7) {
+  animation-delay: calc(var(--motion-stagger) * 6);
+}
+.rise-in-stagger > :nth-child(8) {
+  animation-delay: calc(var(--motion-stagger) * 7);
+}
+.rise-in-stagger > :nth-child(9) {
+  animation-delay: calc(var(--motion-stagger) * 8);
+}
+.rise-in-stagger > :nth-child(10) {
+  animation-delay: calc(var(--motion-stagger) * 9);
+}
+/* Capped, so a long list never makes anyone wait. */
+.rise-in-stagger > :nth-child(n + 11) {
+  animation-delay: calc(var(--motion-stagger) * 10);
+}
+
+/* Users who ask their OS for less motion get none: every animation and
+   transition finishes at once (still firing its end events, which some
+   exit animations wait for). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  button:active {
+    translate: none !important;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .overlay-enter,
@@ -239,7 +444,9 @@ body {
   .sheet-enter,
   .sheet-exit,
   .dialog-enter,
-  .dialog-exit {
+  .dialog-exit,
+  .rise-in,
+  .rise-in-stagger > * {
     animation: none;
   }
 }

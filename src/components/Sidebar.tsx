@@ -2,15 +2,15 @@ import {
   Bot,
   Building2,
   ChevronsLeft,
-  ChevronsRight,
   House,
   Settings as SettingsIcon,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink } from '~/prototype/router';
-const philipsLogo = '/Philips_logo.png';
 
+const philipsLogo = '/Philips_logo.png';
 import { useIsChatAdmin, useIsSchedulingAdmin } from '~/utils/adminRole';
+import { prefersReducedMotion, SIDEBAR_CLOSE_MS } from '~/utils/motion';
 
 interface NavItem {
   to: string;
@@ -23,11 +23,17 @@ interface NavItem {
 
 // Overview is disabled for now (see src/pages/Overview.tsx) and intentionally
 // left out here — add it back as the first entry to bring its tab back.
-// The logo always links to the Accounts landing page.
+// The logo always links to the Home landing page.
 const NAV_ITEMS: NavItem[] = [
-  // Hidden for now (commented):
-  { to: '/home', label: 'Home', icon: House, end: true, soon: true },
-  { to: '/', label: 'Accounts', icon: Building2, end: true, soon: false },
+  // Home: the signed-in user's Insights feed (GET /insights).
+  { to: '/home', label: 'Home', icon: House, end: true, soon: false },
+  {
+    to: '/accounts',
+    label: 'Accounts',
+    icon: Building2,
+    end: true,
+    soon: false,
+  },
   // Iris Assistant — multi-chat sidebar (pinned + recents), account-locked
   // conversation view, driven by the chatquery-api chat endpoints.
   {
@@ -43,6 +49,29 @@ export function Sidebar() {
   const isSchedulingAdmin = useIsSchedulingAdmin();
   const isChatAdmin = useIsChatAdmin();
   const [collapsed, setCollapsed] = useState(false);
+  // While closing, the labels stay on screen and fade out as the width
+  // shrinks; only then does the layout switch to the centred icon rail.
+  const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(closeTimerRef.current), []);
+  const toggle = () => {
+    clearTimeout(closeTimerRef.current);
+    if (collapsed) {
+      setClosing(false);
+      setCollapsed(false);
+      return;
+    }
+    setCollapsed(true);
+    if (prefersReducedMotion()) return;
+    setClosing(true);
+    closeTimerRef.current = setTimeout(
+      () => setClosing(false),
+      SIDEBAR_CLOSE_MS
+    );
+  };
+  const showLabels = !collapsed || closing;
+  const narrow = collapsed && !closing;
+  const labelMotion = closing ? 'animate-fade-out' : 'animate-fade-in';
 
   // Publish the sidebar width so overlays (e.g. the expanded PanelChat) can
   // size themselves to the space beside it.
@@ -56,32 +85,45 @@ export function Sidebar() {
   // it while either account check is still resolving.
   return (
     <aside
-      className={`relative flex h-full flex-col border-r border-gray-200 bg-white transition-[width] duration-200 ${
+      className={`relative flex h-full flex-col border-r border-gray-200 bg-white transition-[width] duration-slow ease-emphasized ${
         collapsed ? 'w-16' : 'w-60'
       }`}
     >
       <button
         type="button"
-        onClick={() => setCollapsed((c) => !c)}
+        onClick={toggle}
         title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         aria-expanded={!collapsed}
-        className="absolute -right-3 top-16 z-10 flex h-6 w-6 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-xs transition-colors hover:bg-gray-50 hover:text-gray-900"
+        className="absolute -right-3 top-16 z-10 flex h-6 w-6 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-xs hover:bg-gray-50 hover:text-gray-900 hover:shadow-raised"
       >
-        {collapsed ? <ChevronsRight size={14} /> : <ChevronsLeft size={14} />}
+        {/* One icon that turns around, instead of swapping two icons. */}
+        <ChevronsLeft
+          size={14}
+          aria-hidden="true"
+          className={`transition-transform duration-slow ease-emphasized ${
+            collapsed ? 'rotate-180' : ''
+          }`}
+        />
       </button>
       <Link
-        to="/"
+        to="/home"
         className={`flex h-14 items-center gap-2 border-b border-gray-200 ${
-          collapsed ? 'justify-center px-2' : 'px-5'
+          narrow ? 'justify-center px-2' : 'px-5'
         }`}
       >
         <div className="flex h-8 w-8 shrink-0 items-center justify-center">
-          <img src={philipsLogo} alt="Philips logo" className="h-7 w-7 object-contain" />
+          <img
+            src={philipsLogo}
+            alt="Philips logo"
+            className="h-7 w-7 object-contain"
+          />
         </div>
-        {!collapsed && (
-          <div className="flex flex-col min-w-0 leading-tight">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-brand-600">PHILIPS</span>
+        {showLabels && (
+          <div className={`flex min-w-0 flex-col leading-tight ${labelMotion}`}>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-brand-600">
+              PHILIPS
+            </span>
             <span className="truncate text-sm font-semibold tracking-tight whitespace-nowrap text-gray-900">
               Account <span className="text-brand-600">Intelligence</span>
             </span>
@@ -97,11 +139,15 @@ export function Sidebar() {
                 title={collapsed ? label : 'Coming soon'}
                 aria-disabled="true"
                 className={`flex cursor-not-allowed items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-gray-400 ${
-                  collapsed ? 'justify-center' : ''
+                  narrow ? 'justify-center' : ''
                 }`}
               >
                 <Icon size={18} />
-                {!collapsed && <span className="flex-1">{label}</span>}
+                {showLabels && (
+                  <span className={`flex-1 truncate ${labelMotion}`}>
+                    {label}
+                  </span>
+                )}
               </span>
             );
           }
@@ -129,16 +175,20 @@ export function Sidebar() {
               }}
               className={({ isActive }) =>
                 `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                  collapsed ? 'justify-center' : ''
+                  narrow ? 'justify-center' : ''
                 } ${
                   isActive
-                    ? 'bg-brand-50 text-brand-700'
-                    : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                    ? 'bg-brand-50 text-brand-700 shadow-[inset_3px_0_0_0_rgb(var(--color-brand-600))]'
+                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
                 } [&[aria-disabled="true"]]:opacity-50 [&[aria-disabled="true"]]:cursor-not-allowed [&[aria-disabled="true"]]:text-gray-400 [&[aria-disabled="true"]]:hover:bg-transparent [&[aria-disabled="true"]]:hover:text-gray-400 [&[data-disabled="true"]]:opacity-50 [&[data-disabled="true"]]:cursor-not-allowed [&[data-disabled="true"]]:text-gray-400 [&[data-disabled="true"]]:hover:bg-transparent [&[data-disabled="true"]]:hover:text-gray-400`
               }
             >
               <Icon size={18} />
-              {!collapsed && <span className="flex-1">{label}</span>}
+              {showLabels && (
+                <span className={`flex-1 truncate ${labelMotion}`}>
+                  {label}
+                </span>
+              )}
             </NavLink>
           );
         })}
@@ -151,16 +201,18 @@ export function Sidebar() {
             aria-label="Settings"
             className={({ isActive }) =>
               `flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                collapsed ? 'justify-center' : ''
+                narrow ? 'justify-center' : ''
               } ${
                 isActive
-                  ? 'bg-brand-50 text-brand-700'
-                  : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                  ? 'bg-brand-50 text-brand-700 shadow-[inset_3px_0_0_0_rgb(var(--color-brand-600))]'
+                  : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
               }`
             }
           >
             <SettingsIcon size={18} />
-            {!collapsed && 'Settings'}
+            {showLabels && (
+              <span className={`truncate ${labelMotion}`}>Settings</span>
+            )}
           </NavLink>
         </div>
       )}

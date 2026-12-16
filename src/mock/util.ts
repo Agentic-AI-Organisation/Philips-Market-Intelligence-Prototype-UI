@@ -113,3 +113,16 @@ export function unprocessable(msg: string, loc: string[] = ['body']) {
 export function trimmedString(value: unknown): string | undefined {
   return typeof value === 'string' ? value.trim() : undefined;
 }
+
+/** research-api's own error body: { error_code, error_desc }. */
+export function apiError(status: number, errorCode: number, desc: string) {
+  return reply(status, { error_code: errorCode, error_desc: desc, correlation_id: uuid() });
+}
+
+/**
+ * research-api's AccountNotFound (404, error_code 4042): the same answer for
+ * an unknown account and for one outside the caller's territory.
+ */
+export function accountNotFound(accountId: string) {
+  return apiError(404, 4042, `Account ${accountId} not found`);
+}

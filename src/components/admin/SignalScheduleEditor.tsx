@@ -2,13 +2,15 @@ import { CalendarClock, Info, Loader2, RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 import type { FrequencyType } from '~/api/scheduling';
+import { LoadingIndicator } from '~/components/LoadingIndicator';
 import {
   FREQUENCY_LABELS,
   computeNextRunAt,
   formatInZone,
   formatRelative,
   formatUtc,
-  getTimeZones,
+  getPickerTimeZones,
+  timezoneOptions,
   zoneAbbreviation,
 } from '~/utils/scheduleTime';
 
@@ -141,16 +143,12 @@ export function SignalScheduleEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const tzOptions = useMemo(() => {
-    const list = getTimeZones();
-    if (timezone && !list.includes(timezone)) {
-      list.unshift(timezone);
-    }
-    return list.map((tz) => ({
-      value: tz,
-      label: tz,
-    }));
-  }, [timezone]);
+  // Common zones (North America first) pinned at the top with readable
+  // names; every other zone follows and stays searchable.
+  const tzOptions = useMemo(
+    () => timezoneOptions(getPickerTimeZones(), timezone),
+    [timezone]
+  );
 
   // Compute live next run preview based on current form draft
   const previewNextRun = useMemo(() => {
@@ -191,12 +189,7 @@ export function SignalScheduleEditor({
   };
 
   if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-gray-200 bg-white p-12 text-gray-500">
-        <Loader2 className="h-6 w-6 animate-spin text-brand-600" />
-        <p className="text-sm">{loadingText}</p>
-      </div>
-    );
+    return <ScheduleEditorSkeleton label={loadingText} />;
   }
 
   if (error && !schedule) {
@@ -229,7 +222,7 @@ export function SignalScheduleEditor({
       : null;
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="rise-in flex flex-col gap-5">
       {/* Top Card: Status & Info */}
       <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs">
         <div className="flex items-start justify-between gap-4">
@@ -457,6 +450,61 @@ export function SignalScheduleEditor({
             {saving && <Loader2 size={16} className="animate-spin" />}
             Save changes
           </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const SKELETON_BAR = 'animate-pulse rounded bg-gray-100';
+
+/**
+ * Loader icon plus a placeholder in the shape of the loaded editor (status
+ * card + form card), so the page doesn't jump when the schedule arrives.
+ */
+function ScheduleEditorSkeleton({ label }: { label: string }) {
+  return (
+    <div aria-busy="true" className="flex flex-col gap-5">
+      <LoadingIndicator label={label} />
+
+      <div
+        aria-hidden="true"
+        className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs"
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex-1">
+            <div className={`h-5 w-56 ${SKELETON_BAR}`} />
+            <div className={`mt-2 h-3.5 w-full max-w-md ${SKELETON_BAR}`} />
+          </div>
+          <div className={`h-6 w-20 rounded-full ${SKELETON_BAR}`} />
+        </div>
+        <div className="mt-6 flex flex-col gap-3">
+          {[0, 1].map((row) => (
+            <div key={row} className="flex items-start gap-4">
+              <div className={`h-3.5 w-16 ${SKELETON_BAR}`} />
+              <div className="flex flex-col gap-1.5">
+                <div className={`h-3.5 w-48 ${SKELETON_BAR}`} />
+                <div className={`h-3 w-20 ${SKELETON_BAR}`} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div
+        aria-hidden="true"
+        className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs"
+      >
+        <div className={`h-3 w-16 ${SKELETON_BAR}`} />
+        <div className={`mt-2.5 h-9 w-44 rounded-lg ${SKELETON_BAR}`} />
+        <div className={`mt-6 h-3 w-12 ${SKELETON_BAR}`} />
+        <div className="mt-2.5 grid grid-cols-1 gap-4 sm:grid-cols-[10rem_1fr]">
+          <div className={`h-9 rounded-lg ${SKELETON_BAR}`} />
+          <div className={`h-9 rounded-lg ${SKELETON_BAR}`} />
+        </div>
+        <div className={`mt-6 h-16 rounded-xl ${SKELETON_BAR}`} />
+        <div className="mt-6 flex justify-end">
+          <div className={`h-9 w-32 rounded-lg ${SKELETON_BAR}`} />
         </div>
       </div>
     </div>

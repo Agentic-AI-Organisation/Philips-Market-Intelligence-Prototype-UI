@@ -294,18 +294,53 @@ export function formatUtc(iso: string | Date) {
   return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
-/** The only timezones the scheduling UI offers — nothing else is listed. */
-export const SCHEDULING_TIMEZONES = [
-  'America/Chicago',
+/**
+ * Every zone the settings screens offer, grouped by region (North America
+ * first). The research schedule form lists only these; the signal, ADL sync
+ * and notification editors pin them at the top of the full zone list.
+ */
+const SUPPORTED_TIMEZONES = [
+  // North America
   'America/New_York',
-  'Africa/Johannesburg',
-  'Europe/London',
-  'Europe/Rome',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'America/Mexico_City',
   'America/Puerto_Rico',
+  // South America
   'America/Bogota',
-  'Australia/Sydney',
+  'America/Argentina/Buenos_Aires',
+  'America/Sao_Paulo',
+  // Global reference
+  'UTC',
+  // Europe
+  'Europe/London',
+  'Europe/Lisbon',
+  'Europe/Amsterdam',
+  'Europe/Paris',
+  'Europe/Berlin',
+  'Europe/Rome',
+  'Europe/Athens',
+  // Africa
+  'Africa/Lagos',
+  'Africa/Johannesburg',
+  'Africa/Harare',
+  'Africa/Cairo',
+  'Africa/Nairobi',
+  // Middle East & Asia
+  'Asia/Dubai',
   'Asia/Kolkata',
+  'Asia/Shanghai',
+  'Asia/Tokyo',
+  // Australia / Oceania
+  'Australia/Perth',
+  'Australia/Adelaide',
+  'Australia/Sydney',
+  'Pacific/Auckland',
 ];
+
+/** The only timezones the scheduling UI offers — nothing else is listed. */
+export const SCHEDULING_TIMEZONES = SUPPORTED_TIMEZONES;
 
 /** The default selection for the timezone field. */
 export const DEFAULT_TIMEZONE = 'Asia/Kolkata';
@@ -341,6 +376,240 @@ export function getTimeZones(): string[] {
       ? Intl.supportedValuesOf('timeZone')
       : FALLBACK_ZONES;
   return ['UTC', ...supported.filter((z) => z !== 'UTC')];
+}
+
+/** Readable name + search words for zones people look up by region. */
+const ZONE_INFO: Record<string, { label: string; keywords: string[] }> = {
+  'America/New_York': {
+    label: 'Eastern Time (US & Canada)',
+    keywords: [
+      'eastern',
+      'est',
+      'edt',
+      'et',
+      'new york',
+      'toronto',
+      'north america',
+    ],
+  },
+  'America/Chicago': {
+    label: 'Central Time (US & Canada)',
+    keywords: ['central', 'cst', 'cdt', 'ct', 'chicago', 'north america'],
+  },
+  'America/Denver': {
+    label: 'Mountain Time (US & Canada)',
+    keywords: [
+      'mountain',
+      'mst',
+      'mdt',
+      'mt',
+      'denver',
+      'calgary',
+      'north america',
+    ],
+  },
+  'America/Los_Angeles': {
+    label: 'Pacific Time (US & Canada)',
+    keywords: [
+      'pacific',
+      'pst',
+      'pdt',
+      'pt',
+      'los angeles',
+      'vancouver',
+      'north america',
+    ],
+  },
+  // Mexico dropped daylight saving in 2022: UTC−6 all year.
+  'America/Mexico_City': {
+    label: 'Central Standard Time (Mexico City)',
+    keywords: ['cst', 'mexico', 'mexico city'],
+  },
+  'America/Puerto_Rico': {
+    label: 'Atlantic Time (Puerto Rico)',
+    keywords: ['atlantic', 'ast', 'puerto rico'],
+  },
+  'America/Bogota': {
+    label: 'Colombia Time (Bogotá)',
+    keywords: ['colombia', 'cot', 'bogota', 'south america'],
+  },
+  'America/Argentina/Buenos_Aires': {
+    label: 'Argentina Time (Buenos Aires)',
+    keywords: ['art', 'argentina', 'buenos aires', 'south america'],
+  },
+  'America/Sao_Paulo': {
+    label: 'Brasília Time (São Paulo)',
+    keywords: [
+      'brt',
+      'brazil',
+      'brasilia',
+      'sao paulo',
+      'são paulo',
+      'south america',
+    ],
+  },
+  'Europe/London': {
+    label: 'UK Time (London)',
+    keywords: ['uk', 'gmt', 'bst', 'wet', 'west', 'britain', 'london'],
+  },
+  'Europe/Lisbon': {
+    label: 'Western European Time (Lisbon)',
+    keywords: ['wet', 'west', 'portugal', 'lisbon'],
+  },
+  'Europe/Amsterdam': {
+    label: 'Central European Time (Amsterdam)',
+    keywords: ['cet', 'cest', 'netherlands', 'amsterdam'],
+  },
+  'Europe/Paris': {
+    label: 'Central European Time (Paris)',
+    keywords: ['cet', 'cest', 'france', 'paris'],
+  },
+  'Europe/Berlin': {
+    label: 'Central European Time (Berlin)',
+    keywords: ['cet', 'cest', 'germany', 'berlin'],
+  },
+  'Europe/Rome': {
+    label: 'Central European Time (Rome)',
+    keywords: ['cet', 'cest', 'italy', 'rome'],
+  },
+  'Europe/Athens': {
+    label: 'Eastern European Time (Athens)',
+    keywords: ['eet', 'eest', 'greece', 'athens'],
+  },
+  'Africa/Lagos': {
+    label: 'West Africa Time (Lagos)',
+    keywords: ['wat', 'nigeria', 'lagos', 'africa'],
+  },
+  'Africa/Johannesburg': {
+    label: 'South Africa Time (Johannesburg)',
+    keywords: ['sast', 'cat', 'south africa', 'johannesburg', 'africa'],
+  },
+  'Africa/Harare': {
+    label: 'Central Africa Time (Harare)',
+    keywords: ['cat', 'zimbabwe', 'harare', 'africa'],
+  },
+  'Africa/Cairo': {
+    label: 'Eastern European Time (Cairo)',
+    keywords: ['eet', 'eest', 'egypt', 'cairo', 'africa'],
+  },
+  'Africa/Nairobi': {
+    label: 'East Africa Time (Nairobi)',
+    keywords: [
+      'eat',
+      'kenya',
+      'nairobi',
+      'ethiopia',
+      'addis ababa',
+      'africa',
+    ],
+  },
+  'Asia/Dubai': {
+    label: 'Gulf Standard Time (Dubai)',
+    keywords: [
+      'gst',
+      'gulf',
+      'uae',
+      'dubai',
+      'abu dhabi',
+      'oman',
+      'muscat',
+      'middle east',
+    ],
+  },
+  'Asia/Kolkata': {
+    label: 'India Standard Time (Kolkata)',
+    keywords: ['ist', 'india', 'kolkata', 'calcutta', 'sri lanka'],
+  },
+  'Asia/Shanghai': {
+    label: 'China Standard Time (Shanghai)',
+    keywords: ['cst', 'china', 'shanghai', 'beijing'],
+  },
+  'Asia/Tokyo': {
+    label: 'Japan Standard Time (Tokyo)',
+    keywords: ['jst', 'japan', 'tokyo'],
+  },
+  'Australia/Perth': {
+    label: 'Australian Western Time (Perth)',
+    keywords: ['awst', 'australia', 'perth'],
+  },
+  'Australia/Adelaide': {
+    label: 'Australian Central Time (Adelaide)',
+    keywords: ['acst', 'acdt', 'australia', 'adelaide'],
+  },
+  'Australia/Sydney': {
+    label: 'Australian Eastern Time (Sydney)',
+    keywords: ['aest', 'aedt', 'australia', 'sydney'],
+  },
+  'Pacific/Auckland': {
+    label: 'New Zealand Time (Auckland)',
+    keywords: ['nzst', 'nzdt', 'new zealand', 'auckland', 'oceania'],
+  },
+  UTC: {
+    label: 'Coordinated Universal Time (UTC)',
+    keywords: ['utc', 'gmt', 'universal'],
+  },
+};
+
+/**
+ * Zones listed first in the full timezone picker — North America first,
+ * then the other regions the business schedules in. Keeps them visible
+ * without searching (the picker shows only the first 100 options).
+ */
+export const PINNED_TIMEZONES = SUPPORTED_TIMEZONES;
+
+/** Legacy names some browsers list instead of the current IANA id. */
+const ZONE_ALIASES: Record<string, string> = {
+  'Asia/Calcutta': 'Asia/Kolkata',
+};
+
+export interface TimezoneOption {
+  value: string;
+  label: string;
+  hint?: string;
+  keywords: string[];
+}
+
+/** Dropdown option: readable label (id as hint) when known, else the id. */
+export function timezoneOption(id: string): TimezoneOption {
+  const spaced = id.replaceAll('_', ' ');
+  const info = ZONE_INFO[id];
+  return info
+    ? {
+        value: id,
+        label: info.label,
+        hint: id,
+        keywords: [spaced, ...info.keywords],
+      }
+    : { value: id, label: id, keywords: [spaced] };
+}
+
+/**
+ * Options for a timezone picker over `ids`, in order, without duplicates
+ * or legacy aliases of a listed zone. `current` (the saved value) is kept
+ * first when missing, so a saved zone never renders blank.
+ */
+export function timezoneOptions(
+  ids: readonly string[],
+  current?: string | null
+): TimezoneOption[] {
+  const listed = new Set(ids);
+  const ordered = current && !listed.has(current) ? [current, ...ids] : ids;
+  const seen = new Set<string>();
+  const options: TimezoneOption[] = [];
+  for (const id of ordered) {
+    const alias = ZONE_ALIASES[id];
+    if (seen.has(id) || (id !== current && alias && listed.has(alias))) {
+      continue;
+    }
+    seen.add(id);
+    options.push(timezoneOption(id));
+  }
+  return options;
+}
+
+/** Every supported zone, with the pinned (common) ones first. */
+export function getPickerTimeZones(): string[] {
+  return [...PINNED_TIMEZONES, ...getTimeZones()];
 }
 
 export function getBrowserTimeZone() {

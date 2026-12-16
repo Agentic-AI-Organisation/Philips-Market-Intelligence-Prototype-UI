@@ -450,3 +450,34 @@ adminRoute('GET', '/notification-schedule', () => notificationSchedule);
 adminRoute('PATCH', '/notification-schedule', (req) =>
   patchGlobal(notificationSchedule, bodyOf(req), FREQUENCIES)
 );
+
+// ---------------------------------------------------------------------------
+// ADL → account graph sync (status + its one global schedule)
+// ---------------------------------------------------------------------------
+
+const accountGraphSchedule: NotificationSchedule = seedGlobal({
+  id: 1,
+  is_enabled: true,
+  frequency_type: 'daily',
+  days_of_week: null,
+  day_of_month: null,
+  interval_days: null,
+  time_of_day: '02:00:00',
+  timezone: 'Europe/Amsterdam',
+  next_run_at: null,
+  last_triggered_at: daysAgoIso(0.4),
+  last_run_id: uuid(),
+  last_run_status: 'dispatched',
+  created_at: '2026-06-01T09:00:00Z',
+  updated_at: '2026-11-02T08:15:00Z',
+});
+
+adminRoute('GET', '/account-sync/status', () => ({
+  status: 'ready',
+  error: null,
+  updated_at: accountGraphSchedule.last_triggered_at,
+}));
+adminRoute('GET', '/account-sync/schedule', () => accountGraphSchedule);
+adminRoute('PATCH', '/account-sync/schedule', (req) =>
+  patchGlobal(accountGraphSchedule, bodyOf(req), FREQUENCIES)
+);

@@ -16,7 +16,7 @@ export function ResearchScheduling() {
   const [tab, setTab] = useState<TabId>('schedules');
 
   return (
-    <div className="flex w-full flex-col gap-5">
+    <div className="flex w-full flex-col gap-3">
       <div
         role="tablist"
         aria-label="Scheduling sections"
@@ -42,7 +42,14 @@ export function ResearchScheduling() {
         ))}
       </div>
 
-      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+      {/* Keyed by tab so the entry animation replays on every switch. */}
+      <div
+        key={tab}
+        role="tabpanel"
+        id={`panel-${tab}`}
+        aria-labelledby={`tab-${tab}`}
+        className="animate-tab-in"
+      >
         {tab === 'schedules' && <SchedulesTab />}
         {tab === 'model-config' && <ModelConfigTab />}
         {tab === 'run-history' && <RunHistoryTab />}

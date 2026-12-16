@@ -1,8 +1,15 @@
-/** Supported upload types, limits and display helpers for documents. */
+import {
+  DOCUMENT_EXTENSIONS,
+  fileExtension,
+  type UploadRules,
+} from '~/api/documents';
 
-export type FileKind = 'pdf' | 'word' | 'excel' | 'powerpoint' | 'text' | 'image' | 'other';
+/** Display helpers for document files: kind, labels and dates. */
 
-const EXTENSION_KIND: Record<string, FileKind> = {
+export type FileKind =
+  'pdf' | 'word' | 'excel' | 'powerpoint' | 'text' | 'image' | 'other';
+
+const EXTENSION_KIND: Record<(typeof DOCUMENT_EXTENSIONS)[number], FileKind> = {
   pdf: 'pdf',
   doc: 'word',
   docx: 'word',
@@ -18,21 +25,11 @@ const EXTENSION_KIND: Record<string, FileKind> = {
   jpeg: 'image',
 };
 
-export const ACCEPT_ATTRIBUTE = Object.keys(EXTENSION_KIND)
-  .map((ext) => `.${ext}`)
-  .join(',');
-
-export const SUPPORTED_TYPES_LABEL = 'PDF, Word, PowerPoint, Excel, CSV, text or image';
-export const MAX_FILE_BYTES = 50 * 1024 * 1024;
-export const MAX_FILE_LABEL = '50 MB';
-
-/** Documents upload panel only (not chat): several files or a zip at once. */
-export const UPLOAD_ACCEPT_ATTRIBUTE = `${ACCEPT_ATTRIBUTE},.zip`;
-export const MAX_ZIP_BYTES = 50 * 1024 * 1024;
-export const MAX_BATCH_FILES = 15;
-export const MAX_BATCH_BYTES = 500 * 1024 * 1024;
-
-const MIME_TYPES: Record<string, string> = {
+/** Content types for files taken out of a zip (they carry none). */
+export const EXTENSION_MIME: Record<
+  (typeof DOCUMENT_EXTENSIONS)[number],
+  string
+> = {
   pdf: 'application/pdf',
   doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -48,10 +45,16 @@ const MIME_TYPES: Record<string, string> = {
   jpeg: 'image/jpeg',
 };
 
-/** Content type for a supported file name (files taken out of a zip have none). */
-export function mimeType(fileName: string): string {
-  return MIME_TYPES[extensionOf(fileName)] ?? 'application/octet-stream';
+/**
+ * For <input type="file" accept>: the server's allowed types plus .zip (zips
+ * are opened in the browser, so the server never receives one).
+ */
+export function acceptAttribute(rules: UploadRules): string {
+  return [...rules.allowed_extensions, '.zip'].join(',');
 }
+
+export const SUPPORTED_TYPES_LABEL =
+  'PDF, Word, PowerPoint, Excel, CSV, text or image';
 
 export const KIND_LABEL: Record<FileKind, string> = {
   pdf: 'PDF',
@@ -63,58 +66,29 @@ export const KIND_LABEL: Record<FileKind, string> = {
   other: 'File',
 };
 
-export function extensionOf(fileName: string): string {
-  const dot = fileName.lastIndexOf('.');
-  return dot >= 0 ? fileName.slice(dot + 1).toLowerCase() : '';
-}
-
 export function fileKind(fileName: string): FileKind {
-  return EXTENSION_KIND[extensionOf(fileName)] ?? 'other';
+  return (
+    (EXTENSION_KIND as Record<string, FileKind>)[fileExtension(fileName)] ??
+    'other'
+  );
 }
 
-export function stripExtension(fileName: string): string {
-  const dot = fileName.lastIndexOf('.');
-  return dot > 0 ? fileName.slice(0, dot) : fileName;
-}
-
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  const mb = bytes / (1024 * 1024);
-  return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
-}
-
-/** Problem with a picked file, or null when it can be uploaded. */
-export function fileProblem(file: File): string | null {
-  if (fileKind(file.name) === 'other') {
-    return `“${file.name}” isn't a supported type. Use a ${SUPPORTED_TYPES_LABEL} file.`;
-  }
-  if (file.size > MAX_FILE_BYTES) {
-    return `“${file.name}” is ${formatBytes(file.size)}. Files can be up to ${MAX_FILE_LABEL}.`;
-  }
-  return null;
-}
-
-export function formatDate(iso: string): string {
+/** "Today, 10:15", "Yesterday", "Nov 18" (year only when not this year). */
+export function formatDocumentDate(iso: string, now = new Date()): string {
   const date = new Date(iso);
-  const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const day = 86_400_000;
+  if (Number.isNaN(date.getTime())) return '';
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate()
+  ).getTime();
   if (date.getTime() >= startOfToday) {
     return `Today, ${date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
   }
-  if (date.getTime() >= startOfToday - day) return 'Yesterday';
+  if (date.getTime() >= startOfToday - 86_400_000) return 'Yesterday';
   return date.toLocaleDateString(undefined, {
     day: 'numeric',
     month: 'short',
     year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric',
   });
-}
-
-/** "Abbas, Sinan Sulaiman (Partner)" → "Sinan Abbas". */
-export function displayName(name: string): string {
-  const clean = name.replace(/\s*\(.*\)\s*$/, '').trim();
-  const [last, first] = clean.split(',').map((s) => s.trim());
-  if (!first) return clean;
-  return `${first.split(/\s+/)[0]} ${last}`;
 }

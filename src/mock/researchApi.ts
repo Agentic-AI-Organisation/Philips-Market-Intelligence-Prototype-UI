@@ -19,6 +19,7 @@ import { recordOnDemandRun } from './runHistory';
 import { notFound, reply, route } from './server';
 import {
   CURRENT_USER,
+  accountNotFound,
   bodyOf,
   nowIso,
   queryInt,
@@ -69,7 +70,7 @@ route(
 
 route('research', 'GET', '/accounts/:accountId', (req) => {
   const account = findAccount(req.params.accountId);
-  return account ?? notFound(`Account ${req.params.accountId} not found`);
+  return account ?? accountNotFound(req.params.accountId);
 });
 
 // No logos in the prototype (every account has has_logo: false).
@@ -84,7 +85,7 @@ route('research', 'GET', '/accounts/:accountId/logo', (req) =>
 route('research', 'GET', '/research-areas', () => RESEARCH_AREAS);
 
 function requirePair(accountId: string, areaId: string) {
-  if (!findAccount(accountId)) throw notFound(`Account ${accountId} not found`);
+  if (!findAccount(accountId)) throw accountNotFound(accountId);
   if (!findArea(areaId)) throw notFound(`Research area ${areaId} not found`);
 }
 
@@ -128,7 +129,7 @@ route('research', 'POST', '/accounts/:accountId/research/:areaId', (req) => {
 
 route('research', 'GET', '/accounts/:accountId/research-titles', (req) => {
   const { accountId } = req.params;
-  if (!findAccount(accountId)) return notFound(`Account ${accountId} not found`);
+  if (!findAccount(accountId)) return accountNotFound(accountId);
   return {
     account_id: accountId,
     research_areas: RESEARCH_AREAS.map((area) => {

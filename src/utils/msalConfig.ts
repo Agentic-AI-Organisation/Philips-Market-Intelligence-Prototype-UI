@@ -10,7 +10,9 @@ export const msalInstance = {
     name: PROTOTYPE_USER.name,
     username: PROTOTYPE_USER.username,
   }),
-  acquireTokenSilent: async () => {
+  acquireTokenSilent: async (
+    _request?: unknown
+  ): Promise<{ accessToken: string }> => {
     throw new Error('No tokens in the prototype');
   },
 };

@@ -111,7 +111,7 @@ export function ColumnHeaderMenu({
               width: MENU_WIDTH,
               zIndex: 95,
             }}
-            className="rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            className="animate-popover-in rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
           >
             {actions.map((action) => {
               const Icon = action.icon;

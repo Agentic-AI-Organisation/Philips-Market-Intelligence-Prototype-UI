@@ -1,7 +1,7 @@
-'use client';
+'use client'
 
-import { OrganizationDocumentsSettings } from '~/components/documents/DocumentsPanel';
+import { DocumentsSettingsTab } from '~/components/admin/DocumentsSettingsTab'
 
-export default function SettingsDocumentsPage() {
-  return <OrganizationDocumentsSettings />;
+export default function Page() {
+  return <DocumentsSettingsTab />
 }

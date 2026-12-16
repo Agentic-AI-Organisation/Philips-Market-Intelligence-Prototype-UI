@@ -124,12 +124,15 @@ export function StandardSignalsList({
                   <ChevronDown
                     size={16}
                     aria-hidden="true"
-                    className={`transition-transform ${isOpen ? 'rotate-180' : ''}`}
+                    className={`transition-transform duration-base ease-standard ${isOpen ? 'rotate-180' : ''}`}
                   />
                 </button>
               </div>
               {isOpen && (
-                <div id={promptId} className="px-3 pb-3 pl-10">
+                <div
+                  id={promptId}
+                  className="animate-collapse-in px-3 pb-3 pl-10"
+                >
                   <p className="mb-1 text-xs font-medium text-gray-500">
                     Instructions
                   </p>

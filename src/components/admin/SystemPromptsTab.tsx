@@ -7,6 +7,7 @@ import {
   type SystemPrompt,
   type UpdateSystemPromptPayload,
 } from '~/api/prompts';
+import { LoadingIndicator } from '~/components/LoadingIndicator';
 import { AccessDeniedPanel } from '~/views/Settings';
 import {
   SCHEDULING_ADMIN_ROLE,
@@ -178,6 +179,7 @@ export function SystemPromptsTab() {
         </p>
       ) : loading && !prompts ? (
         <div className="flex flex-col gap-3">
+          <LoadingIndicator label="Loading system prompts…" />
           {Array.from({ length: 3 }).map((_, i) => (
             <div
               key={i}
@@ -208,7 +210,7 @@ export function SystemPromptsTab() {
           </button>
         </div>
       ) : (
-        <ul className="flex flex-col gap-3">
+        <ul className="rise-in-stagger flex flex-col gap-3">
           {prompts?.map((row) => (
             <li
               key={row.id}
@@ -303,7 +305,7 @@ function QuickSwitch({
       }`}
     >
       <span
-        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
           checked ? 'translate-x-6' : 'translate-x-1'
         }`}
       />

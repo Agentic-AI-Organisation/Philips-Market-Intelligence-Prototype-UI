@@ -29,7 +29,7 @@ export interface UpdatePersonalSignalPayload {
 }
 
 /**
- * Title -> personal column, from the Accounts table's GET /signal-columns
+ * Title -> personal column, from the Accounts table's GET /personal-signals
  * rows (personal = not standard; see isStandardRow).
  */
 export function personalSignalsFromRows(
@@ -55,26 +55,4 @@ export function personalSignalsFromRows(
     }
   }
   return byTitle;
-}
-
-/**
- * The backend doesn't reject duplicate titles for personal columns, and
- * the table groups cells by title — so a clash would merge two columns.
- * Returns the clashing title (case/space-insensitive), ignoring the column
- * being edited.
- */
-export function findTitleConflict(
-  title: string,
-  existingTitles: Iterable<string>,
-  ignoreTitle?: string
-): string | null {
-  const normalize = (t: string) => t.trim().replace(/\s+/g, ' ').toLowerCase();
-  const wanted = normalize(title);
-  if (!wanted) return null;
-  const ignored = ignoreTitle === undefined ? null : normalize(ignoreTitle);
-  for (const existing of existingTitles) {
-    const n = normalize(existing);
-    if (n === wanted && n !== ignored) return existing;
-  }
-  return null;
 }

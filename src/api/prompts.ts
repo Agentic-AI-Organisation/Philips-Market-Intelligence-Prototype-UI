@@ -51,12 +51,21 @@ async function req<T>(method: Method, url: string, data?: unknown): Promise<T> {
   } catch (error) {
     if (isAPIError(error)) {
       const data = error.response?.data as
-        | { detail?: unknown; message?: unknown; error_desc?: unknown; error_description?: unknown; error?: unknown }
+        | {
+            detail?: unknown;
+            message?: unknown;
+            error_desc?: unknown;
+            error_description?: unknown;
+            error?: unknown;
+          }
         | undefined;
       let detail: string | undefined;
       if (typeof data?.error_desc === 'string' && data.error_desc.trim()) {
         detail = data.error_desc;
-      } else if (typeof data?.error_description === 'string' && data.error_description.trim()) {
+      } else if (
+        typeof data?.error_description === 'string' &&
+        data.error_description.trim()
+      ) {
         detail = data.error_description;
       } else if (typeof data?.message === 'string' && data.message.trim()) {
         detail = data.message;

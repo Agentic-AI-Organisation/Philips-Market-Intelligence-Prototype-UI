@@ -45,36 +45,36 @@ async function req<T>(method: Method, url: string, data?: unknown): Promise<T> {
 }
 
 export const standardColumnPreferencesApi = {
-  // GET /signal-columns/standard/available — active catalog columns this
+  // GET /standard-signals/available — active catalog columns this
   // user currently has hidden (or that were added after they were set up).
   listHidden: async (): Promise<AvailableStandardSignal[]> =>
     toAvailableStandardSignals(
-      await req<unknown>('get', '/signal-columns/standard/available')
+      await req<unknown>('get', '/standard-signals/available')
     ),
 
-  // POST /signal-columns/standard/{id} — show it again (idempotent; keeps
+  // POST /standard-signals/{id}/subscribe — show it again (idempotent; keeps
   // its previous position). 404 if the column no longer exists.
   show: (standardColumnId: number) =>
     req<StandardColumnPreference>(
       'post',
-      `/signal-columns/standard/${encodeURIComponent(standardColumnId)}`
+      `/standard-signals/${encodeURIComponent(standardColumnId)}/subscribe`
     ),
 
-  // PUT /signal-columns/standard/{id}/preference — hide it from this user's
+  // PUT /standard-signals/{id}/preference — hide it from this user's
   // table only. 404 if the user has no preference row for it.
   hide: (standardColumnId: number) =>
     req<StandardColumnPreference>(
       'put',
-      `/signal-columns/standard/${encodeURIComponent(standardColumnId)}/preference`,
+      `/standard-signals/${encodeURIComponent(standardColumnId)}/preference`,
       { is_visible: false }
     ),
 
-  // PUT /signal-columns/standard/{id}/preference — this user's position for
+  // PUT /standard-signals/{id}/preference — this user's position for
   // the column (the same endpoint also handles show/hide).
   setOrder: (standardColumnId: number, columnOrder: number) =>
     req<StandardColumnPreference>(
       'put',
-      `/signal-columns/standard/${encodeURIComponent(standardColumnId)}/preference`,
+      `/standard-signals/${encodeURIComponent(standardColumnId)}/preference`,
       { column_order: columnOrder }
     ),
 };

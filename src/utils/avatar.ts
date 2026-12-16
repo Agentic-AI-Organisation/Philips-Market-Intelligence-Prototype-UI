@@ -3,17 +3,20 @@
  * display name and picking a deterministic background color for them.
  */
 
+// Avatars for *other* people (the signed-in user is always brand-600, see
+// UserAvatar). Cool, Philips-friendly hues that stay distinct from each
+// other and from brand-600, all dark enough for white initials (AA).
 // Full class strings only — Tailwind's content scanner can't see names
 // built at runtime (`bg-${color}-500` would never be generated).
 const AVATAR_COLOR_CLASSES = [
-  'bg-brand-500',
-  'bg-rose-500',
-  'bg-teal-500',
-  'bg-sky-500',
-  'bg-violet-500',
-  'bg-orange-500',
-  'bg-emerald-600',
+  'bg-brand-800',
+  'bg-blue-700',
+  'bg-sky-700',
   'bg-cyan-700',
+  'bg-teal-700',
+  'bg-success-700',
+  'bg-gray-600',
+  'bg-gray-800',
 ] as const;
 
 /**

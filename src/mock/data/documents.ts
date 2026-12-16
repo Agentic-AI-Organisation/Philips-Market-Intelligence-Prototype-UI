@@ -1,7 +1,7 @@
 /**
  * Document store for the mock backend: account and organization documents,
- * the signed-in user's on/off choice for organization documents, and chat
- * attachments. Seeded with synthetic sample files.
+ * and the signed-in user's on/off choice for organization documents.
+ * Seeded with synthetic sample files.
  *
  * Smart columns: account documents feed custom smart columns; organization
  * documents feed standard smart columns (never custom ones). A document
@@ -11,7 +11,7 @@
  */
 
 import type {
-  AccountDocument,
+  Document,
   DocumentFeature,
   DocumentScope,
   DocumentVisibility,
@@ -48,16 +48,6 @@ export interface StoredDocument {
   sc_from: number | null;
   sc_to: number | null;
   deleted_at: number | null;
-}
-
-export interface StoredAttachment {
-  attachment_id: string;
-  account_id: string;
-  file_name: string;
-  content_type: string;
-  size_bytes: number;
-  text: string | null;
-  file: Blob;
 }
 
 const DAY = 86_400_000;
@@ -352,7 +342,6 @@ export const documents: StoredDocument[] = SEEDS.map((seed) => {
 /** Organization documents the signed-in user turned off (id → since, ms). */
 export const orgDocsTurnedOff = new Map<string, number>();
 
-export const chatAttachments = new Map<string, StoredAttachment>();
 
 // ---------------------------------------------------------------------------
 // Rules
@@ -412,9 +401,8 @@ export function lastSmartColumnRefresh(kind: ColumnKind, now = Date.now()): numb
   return latest;
 }
 
-export function toApi(doc: StoredDocument): AccountDocument {
+export function toApi(doc: StoredDocument): Document {
   const status = statusOf(doc);
-  const smartOn = doc.use_in.includes('smart_columns') && status !== 'failed';
   return {
     id: doc.id,
     scope: doc.scope,
@@ -431,9 +419,6 @@ export function toApi(doc: StoredDocument): AccountDocument {
     uploaded_by: { user_id: doc.owner_id, name: doc.owner_name },
     is_owner: isOwner(doc),
     enabled_for_me: enabledForMe(doc),
-    smart_columns_pending:
-      smartOn &&
-      Math.max(doc.sc_from ?? 0, doc.ready_at) > lastSmartColumnRefresh(columnKindOf(doc)),
     created_at: doc.created_at,
     updated_at: doc.updated_at,
   };

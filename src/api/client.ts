@@ -131,16 +131,15 @@ export interface ChatSource {
   research_group: string;
   sub_requirement: string;
   recency: string;
-  /** Set when the source is an uploaded document (opens it). */
-  document_id?: string;
-  /** Set when the source is a file attached in this chat (opens it). */
-  attachment_id?: string;
-  /** File name of a document / attachment source (decides open vs download). */
-  file_name?: string;
-  /** Set when the source is one of the user's own notes (opens it). */
-  note_id?: string;
-  /** Account of a note source, for the link to its Notes tab. */
-  account_id?: string;
+  /** "external", "seismic", "internal" or "notes" (older answers may omit it). */
+  source_type?: string | null;
+  /** Internal CRM / account-plan sources: which kinds of data, e.g.
+   * ["Opportunities", "Contacts"]. Absent for every other source. */
+  data_kinds?: string[] | null;
+  /** Notes sources: which note, on which account, last edited when. */
+  note_id?: string | null;
+  account_id?: string | null;
+  edited_at?: string | null;
 }
 
 export interface ChatResponse {
@@ -167,22 +166,52 @@ export interface ChatHistoryArchiveResponse {
 export class ApiError extends Error {
   constructor(
     public status: number,
-    message: string
+    message: string,
+    /** The backend's error_code (e.g. 4042), when the body carried one. */
+    public code: number | null = null
   ) {
     super(message);
   }
 }
 
-async function request<T>(
+/**
+ * research-api's AccountNotFound error_code. Every account-scoped endpoint
+ * returns it (status 404) both for an account that doesn't exist and for
+ * one outside the caller's territory. The backend never says which.
+ */
+export const ACCOUNT_NOT_FOUND_CODE = 4042;
+
+/**
+ * True when `error` says the account itself isn't available: a 404 with
+ * AccountNotFound's code. Other 404s (a note, a research output not
+ * generated yet…) don't count. Works for ApiError and NoteApiError alike.
+ */
+export function isAccountNotFound(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { status, code } = error as { status?: unknown; code?: unknown };
+  return status === 404 && code === ACCOUNT_NOT_FOUND_CODE;
+}
+
+/** error_code from a research-api error body, if it has one. */
+export function errorCodeOf(body: unknown): number | null {
+  const code = (body as { error_code?: unknown } | null | undefined)
+    ?.error_code;
+  return typeof code === 'number' ? code : null;
+}
+
+export async function request<T>(
   method: 'get' | 'post',
   path: string,
-  params?: Record<string, string | number | undefined>
+  params?: Record<string, string | number | undefined>,
+  /** JSON request body (POST). */
+  data?: unknown
 ): Promise<T> {
   try {
     const response = await axiosInstance.request<T>({
       method,
       url: path,
       params,
+      data,
     });
     return response.data;
   } catch (error) {
@@ -215,7 +244,11 @@ async function request<T>(
           .map((d: { msg?: string }) => d.msg || JSON.stringify(d))
           .join(', ');
       }
-      throw new ApiError(error.response?.status ?? 0, detail || error.message);
+      throw new ApiError(
+        error.response?.status ?? 0,
+        detail || error.message,
+        errorCodeOf(data)
+      );
     }
     throw error;
   }

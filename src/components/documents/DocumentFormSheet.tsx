@@ -1,10 +1,12 @@
 import {
+  Building2,
   Check,
   Columns3,
   Info,
   Loader2,
   Lock,
   MessageSquare,
+  RefreshCw,
   Upload,
   Users,
   X,
@@ -12,295 +14,421 @@ import {
 } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
 
-import type {
-  AccountDocument,
-  DocumentFeature,
-  DocumentScope,
-  DocumentUpdateInput,
-  DocumentUploadInput,
-  DocumentVisibility,
+import {
+  DEFAULT_UPLOAD_RULES,
+  defaultDocumentName,
+  documentsApi,
+  formatBytes,
+  validateDocumentFile,
+  type Document,
+  type DocumentFeature,
+  type UpdateDocumentInput,
+  type UploadDocumentInput,
 } from '~/api/documents';
 import { Sheet, type SheetHandle } from '~/components/admin/Sheet';
 import { toast } from '~/components/admin/toast';
 
-import { defaultSelection, expandPicked, isZip } from './batchFiles';
 import { FileBadge } from './FileBadge';
+import { FileSelectionList } from './FileSelectionList';
+import {
+  UNREADABLE_TEXT,
+  clearSelection,
+  filesToBatch,
+  isZipName,
+  mergeBatch,
+  tickWithinLimits,
+  willUpload,
+  type BatchFile,
+} from './batchFiles';
 import {
   KIND_LABEL,
-  MAX_BATCH_FILES,
-  MAX_FILE_LABEL,
   SUPPORTED_TYPES_LABEL,
-  UPLOAD_ACCEPT_ATTRIBUTE,
+  acceptAttribute,
   fileKind,
-  fileProblem,
-  formatBytes,
-  stripExtension,
 } from './fileKinds';
-import { FileSelectionList, type BatchRow } from './FileSelectionList';
+import { useUploadRules } from './useUploadRules';
 
-const NAME_MAX = 120;
-const INSTRUCTIONS_MAX = 500;
-/** Files uploaded at the same time when several are picked. */
-const UPLOAD_CONCURRENCY = 3;
+/** Where a new upload goes. */
+export type UploadTarget = 'private' | 'public' | 'organization';
 
-interface DocumentFormSheetProps {
-  open: boolean;
-  scope: DocumentScope;
-  /** Account name shown in the copy (account scope). */
-  accountName?: string;
-  /** Edit this document; omit to upload a new one. */
-  document?: AccountDocument | null;
-  onClose: () => void;
-  /** `silent`: no per-document toast (several files are being uploaded). */
-  onUpload: (input: DocumentUploadInput, options?: { silent?: boolean }) => Promise<void>;
-  onSave: (id: string, patch: DocumentUpdateInput) => Promise<void>;
+export type DocumentFormContext =
+  /**
+   * Account page: Private or Public, for everyone. Organization documents
+   * are uploaded only in Settings → Documents (admins).
+   */
+  | { kind: 'account'; accountId: string; accountName: string }
+  /** Settings → Documents: organization documents only. */
+  | { kind: 'organization' };
+
+export interface SavedOptions {
+  /** false: the panel already told the user (partial failure). */
+  announce: boolean;
+  /**
+   * Edit → Replace file: the old document's id. The backend can't swap a
+   * document's file, so the new file is uploaded as a new document and the
+   * old one deleted; the list drops this id.
+   */
+  replacedId?: string;
 }
 
+interface DocumentFormSheetProps {
+  context: DocumentFormContext;
+  /** Edit this document; null = upload new ones. */
+  document: Document | null;
+  onClose: () => void;
+  /**
+   * The updated document, or the documents uploaded. A multi-file upload
+   * calls it once per Upload/Retry with every file that made it.
+   */
+  onSaved: (docs: Document[], options: SavedOptions) => void;
+}
+
+/** Files sent at the same time in a multi-file upload. */
+const UPLOAD_CONCURRENCY = 3;
+
+const SHARED_SETTINGS_NOTE =
+  'The settings below apply to every selected file. You can change each document afterwards.';
+
 /**
- * Right-hand panel to upload a document or edit its details. Callers key it
- * per open so the form starts fresh each time.
+ * Right-hand panel to upload documents or edit one document's details.
+ *
+ * Upload: one ordinary file uses the single-file form. Several files, a zip,
+ * or a mix switch to a list where each file can be ticked and renamed; the
+ * browser opens zips, and each ticked file goes up through the normal upload
+ * call (three at a time). Limits come from GET /documents/upload-rules.
+ *
+ * Mount it per open (key it) so the form starts fresh each time.
  */
 export function DocumentFormSheet({
-  open,
-  scope,
-  accountName,
+  context,
   document: existing,
   onClose,
-  onUpload,
-  onSave,
+  onSaved,
 }: DocumentFormSheetProps) {
-  const isEdit = Boolean(existing);
-  const isOrg = scope === 'organization';
+  const isEdit = existing !== null;
   const sheetRef = useRef<SheetHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
+  const loadedRules = useUploadRules();
+  const rules = loadedRules ?? DEFAULT_UPLOAD_RULES;
 
-  const [file, setFile] = useState<File | null>(null);
-  const [fileError, setFileError] = useState<string | null>(null);
+  const targets: UploadTarget[] =
+    context.kind === 'organization' ? ['organization'] : ['private', 'public'];
+
+  // Single-file form, or the list (several files / a zip). Never both.
+  const [single, setSingle] = useState<File | null>(null);
+  // Edit → Replace file: the one file that takes the current one's place.
+  const [replacement, setReplacement] = useState<File | null>(null);
+  const [batch, setBatch] = useState<BatchFile[]>([]);
+  const [reading, setReading] = useState(false);
+  const [fileErrors, setFileErrors] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
+
   const [name, setName] = useState(existing?.name ?? '');
-  const [nameTouched, setNameTouched] = useState(isEdit);
-  const [instructions, setInstructions] = useState(existing?.instructions ?? '');
-  const [visibility, setVisibility] = useState<DocumentVisibility>(
-    existing?.visibility ?? 'private'
+  const [instructions, setInstructions] = useState(
+    existing?.instructions ?? ''
   );
-  const [useIn, setUseIn] = useState<DocumentFeature[]>(existing?.use_in ?? ['chat']);
+  const [target, setTarget] = useState<UploadTarget>(
+    existing
+      ? existing.scope === 'organization'
+        ? 'organization'
+        : existing.visibility
+      : targets[0]
+  );
+  const [useIn, setUseIn] = useState<DocumentFeature[]>(
+    existing?.use_in ?? ['chat']
+  );
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  // Several files and/or zips picked: one row per file, ticked ones upload.
-  const [rows, setRows] = useState<BatchRow[] | null>(null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [reading, setReading] = useState(false);
-  const [pickErrors, setPickErrors] = useState<string[]>([]);
+  const isOrg = target === 'organization';
+  const account =
+    context.kind === 'account' ? context.accountName : 'this account';
+  const editingOrg = existing?.scope === 'organization';
+  const listMode = batch.length > 0;
+  const canPick = loadedRules !== null && !busy && !reading;
 
-  const account = accountName ?? 'this account';
-  const isBatch = rows !== null;
+  async function pickFiles(list: FileList | File[] | null | undefined) {
+    const picked = list ? Array.from(list) : [];
+    if (picked.length === 0 || !canPick) return;
+    setSubmitError(null);
 
-  function pickFile(picked: File | undefined) {
-    if (!picked) return;
-    const problem = fileProblem(picked);
-    if (problem) {
-      setFileError(problem);
-      return;
-    }
-    setFileError(null);
-    setFile(picked);
-    if (!nameTouched || !name.trim()) setName(stripExtension(picked.name).slice(0, NAME_MAX));
-  }
-
-  /** One ordinary file keeps the single-file form; anything else lists the files. */
-  async function pickFiles(list: File[]) {
-    if (list.length === 0) return;
-    if (!isBatch && list.length === 1 && !isZip(list[0])) {
-      setPickErrors([]);
-      pickFile(list[0]);
-      return;
-    }
-    setReading(true);
-    setFileError(null);
-    try {
-      const result = await expandPicked(list);
-      const current = rows ?? [];
-      if (current.length === 0 && result.candidates.length === 0) {
-        setPickErrors(result.errors);
+    // One ordinary file, nothing listed yet: the single-file form.
+    if (!listMode && picked.length === 1 && !isZipName(picked[0].name)) {
+      const problem = validateDocumentFile(picked[0], rules);
+      if (problem) {
+        setFileErrors([problem]);
         return;
       }
-      const alreadyPicked = current
-        .filter((r) => selected.has(r.candidate.id))
-        .map((r) => r.candidate);
-      const ticked = defaultSelection(result.candidates, alreadyPicked);
-      setRows([
-        ...current,
-        ...result.candidates.map((candidate) => ({
-          candidate,
-          name: stripExtension(candidate.fileName).slice(0, NAME_MAX),
-          status: 'idle' as const,
-          error: null,
-        })),
-      ]);
-      setSelected((prev) => new Set([...prev, ...ticked]));
-      setPickErrors(result.errors);
-      setFile(null);
-    } finally {
-      setReading(false);
+      setFileErrors([]);
+      setSingle(picked[0]);
+      setName(defaultDocumentName(picked[0].name).slice(0, rules.name_max));
+      return;
     }
-  }
 
-  function resetBatch() {
-    setRows(null);
-    setSelected(new Set());
-    setPickErrors([]);
-  }
-
-  function updateRow(id: string, patch: Partial<BatchRow>) {
-    setRows((prev) => prev?.map((r) => (r.candidate.id === id ? { ...r, ...patch } : r)) ?? prev);
-  }
-
-  function toggleRow(id: string) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+    // Several files, a zip, or a mix: the list.
+    setReading(true);
+    const { rows, errors } = await filesToBatch(picked, rules);
+    setBatch((prev) => {
+      const merged = mergeBatch(prev, rows);
+      const added = new Set(rows.map((r) => r.id));
+      return tickWithinLimits(merged, rules, (f) => added.has(f.id));
     });
+    setFileErrors(errors);
+    setReading(false);
   }
 
-  function selectAll() {
-    if (!rows) return;
-    setSelected(
-      defaultSelection(
-        rows.filter((r) => r.status === 'idle' || r.status === 'failed').map((r) => r.candidate)
-      )
-    );
+  /** Edit → Replace file: exactly one ordinary file (no zip). */
+  function pickReplacement(list: FileList | File[] | null | undefined) {
+    const picked = list ? Array.from(list) : [];
+    if (picked.length === 0 || !canPick) return;
+    setSubmitError(null);
+    const [file] = picked;
+    const problem =
+      picked.length > 1
+        ? 'Choose one file to replace this document with.'
+        : isZipName(file.name)
+          ? 'A zip can’t replace a document. Choose one file.'
+          : validateDocumentFile(file, rules);
+    if (problem) {
+      setFileErrors([problem]);
+      return;
+    }
+    setFileErrors([]);
+    setReplacement(file);
+  }
+
+  function patchFile(id: string, patch: Partial<BatchFile>) {
+    setBatch((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)));
   }
 
   function toggleFeature(feature: DocumentFeature) {
     setUseIn((prev) =>
-      prev.includes(feature) ? prev.filter((f) => f !== feature) : [...prev, feature]
+      prev.includes(feature)
+        ? prev.filter((f) => f !== feature)
+        : [...prev, feature]
     );
   }
 
-  const toUpload = rows?.filter((r) => selected.has(r.candidate.id) && r.status !== 'done') ?? [];
-  const batchNamesOk = toUpload.every((r) => r.name.trim());
-  const canSubmit = isBatch
-    ? toUpload.length > 0 && batchNamesOk && !busy
-    : Boolean(name.trim()) && (isEdit || Boolean(file)) && !busy;
+  const queued = batch.filter(willUpload);
+  const anyUploaded = batch.some((f) => f.status === 'done');
+  const isRetry =
+    queued.length > 0 && queued.every((f) => f.status === 'failed');
 
-  async function submitBatch() {
-    const queue = [...toUpload];
-    const shared = {
+  const canSubmit = isEdit
+    ? Boolean(name.trim()) && !busy && (!replacement || canPick)
+    : listMode
+      ? queued.length > 0 && queued.every((f) => f.name.trim()) && canPick
+      : Boolean(single) && Boolean(name.trim()) && canPick;
+
+  /** The normal upload call for one file, with the shared settings. */
+  function uploadOne(
+    file: File,
+    docName: string,
+    onProgress?: (p: number) => void
+  ): Promise<Document> {
+    const input: UploadDocumentInput = {
+      file,
+      name: docName.trim(),
       instructions: instructions.trim(),
-      visibility: isOrg ? ('public' as const) : visibility,
-      use_in: useIn,
+      useIn,
+      onProgress,
     };
+    return target === 'organization' || context.kind === 'organization'
+      ? documentsApi.uploadOrganization(input)
+      : documentsApi.uploadToAccount(context.accountId, {
+          ...input,
+          visibility: target,
+        });
+  }
+
+  /** Sends the ticked files, three at a time. */
+  async function submitBatch() {
+    const queue = queued;
+    const totalBytes = queue.reduce((sum, f) => sum + f.size, 0) || 1;
+    const sent = new Map<string, number>();
+    const showProgress = () =>
+      setProgress(
+        Math.round(
+          ([...sent.values()].reduce((a, b) => a + b, 0) / totalBytes) * 100
+        )
+      );
+    const uploaded: Document[] = [];
     let failed = 0;
-    let done = 0;
+    let next = 0;
+    setProgress(0);
 
     async function worker() {
-      for (let row = queue.shift(); row; row = queue.shift()) {
-        const id = row.candidate.id;
-        const unselect = () =>
-          setSelected((prev) => {
-            const next = new Set(prev);
-            next.delete(id);
-            return next;
-          });
-        updateRow(id, { status: 'uploading', error: null });
-        let uploadFile: File;
+      while (next < queue.length) {
+        const row = queue[next++];
+        patchFile(row.id, { status: 'uploading', error: null });
+        let file: File;
         try {
-          uploadFile = await row.candidate.load();
-        } catch (error) {
-          // A damaged zip entry fails the same way every time: no retry.
-          updateRow(id, {
-            status: 'blocked',
-            error: error instanceof Error ? error.message : "Couldn't read the file.",
+          file = await row.load();
+        } catch {
+          failed++;
+          patchFile(row.id, {
+            status: 'unreadable',
+            selected: false,
+            error: UNREADABLE_TEXT,
           });
-          unselect();
-          failed += 1;
           continue;
         }
         try {
-          await onUpload({ file: uploadFile, name: row.name.trim(), ...shared }, { silent: true });
-          updateRow(id, { status: 'done' });
-          unselect();
-          done += 1;
-        } catch (error) {
-          updateRow(id, {
-            status: 'failed',
-            error: error instanceof Error ? error.message : 'Upload failed.',
+          const doc = await uploadOne(file, row.name, (p) => {
+            sent.set(row.id, (row.size * p) / 100);
+            showProgress();
           });
-          failed += 1;
+          uploaded.push(doc);
+          patchFile(row.id, { status: 'done' });
+        } catch (error) {
+          failed++;
+          patchFile(row.id, {
+            status: 'failed',
+            error:
+              error instanceof Error
+                ? error.message
+                : 'Something went wrong. Try again.',
+          });
         }
+        sent.set(row.id, row.size);
+        showProgress();
       }
     }
-
-    setBusy(true);
-    setSubmitError(null);
-    await Promise.all(Array.from({ length: UPLOAD_CONCURRENCY }, worker));
-    setBusy(false);
+    await Promise.all(
+      Array.from({ length: Math.min(UPLOAD_CONCURRENCY, queue.length) }, worker)
+    );
+    setProgress(null);
 
     if (failed === 0) {
-      toast.success(done === 1 ? 'Document uploaded' : `${done} documents uploaded`, {
-        description: 'They are processing and will be ready in a few seconds.',
-      });
+      onSaved(uploaded, { announce: true });
       sheetRef.current?.requestClose();
-    } else {
-      toast.error(`${failed} of ${failed + done} files couldn't be uploaded`, {
-        description: done > 0 ? 'The others were uploaded. See the files marked in red.' : undefined,
+      return;
+    }
+    if (uploaded.length > 0) onSaved(uploaded, { announce: false });
+    toast.error(`${failed} of ${queue.length} files couldn’t be uploaded`, {
+      description: 'The other files were uploaded. Check the list for details.',
+    });
+    setBusy(false);
+  }
+
+  /**
+   * Edit → Replace file. There's no endpoint to swap a document's file, so
+   * the new file is uploaded as a new document with the form's details, then
+   * the old document is deleted. If the delete fails, the new one is kept
+   * and the user is told the old one is still there.
+   */
+  async function submitReplacement(old: Document, file: File) {
+    let uploaded: Document;
+    try {
+      setProgress(0);
+      uploaded = await uploadOne(file, name, setProgress);
+    } catch (error) {
+      setProgress(null);
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : 'Something went wrong. Try again.'
+      );
+      setBusy(false);
+      return;
+    }
+    try {
+      await documentsApi.remove(old.id);
+      onSaved([uploaded], { announce: true, replacedId: old.id });
+    } catch (error) {
+      onSaved([uploaded], { announce: false });
+      toast.error('The new file was uploaded, but the old one is still there', {
+        description: `Delete “${old.name}” to finish replacing it. ${
+          error instanceof Error ? error.message : ''
+        }`.trim(),
       });
     }
+    sheetRef.current?.requestClose();
   }
 
   async function submit() {
     if (!canSubmit) return;
-    if (isBatch) {
+    setBusy(true);
+    setSubmitError(null);
+    if (!existing && listMode) {
       await submitBatch();
       return;
     }
-    setBusy(true);
-    setSubmitError(null);
+    if (existing && replacement) {
+      await submitReplacement(existing, replacement);
+      return;
+    }
     try {
+      let saved: Document;
       if (existing) {
-        await onSave(existing.id, {
-          name: name.trim(),
-          instructions: instructions.trim() || null,
-          visibility: isOrg ? undefined : visibility,
-          use_in: useIn,
-        });
-      } else if (file) {
-        await onUpload({
-          file,
+        const changes = editChanges(existing, {
           name: name.trim(),
           instructions: instructions.trim(),
-          visibility: isOrg ? 'public' : visibility,
+          visibility: target === 'public' ? 'public' : 'private',
           use_in: useIn,
         });
+        saved =
+          Object.keys(changes).length > 0
+            ? await documentsApi.update(existing.id, changes)
+            : existing;
+      } else if (single) {
+        setProgress(0);
+        saved = await uploadOne(single, name, setProgress);
+      } else {
+        return;
       }
+      onSaved([saved], { announce: true });
       sheetRef.current?.requestClose();
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : 'Something went wrong. Try again.');
+      setProgress(null);
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : 'Something went wrong. Try again.'
+      );
       setBusy(false);
     }
   }
 
   const smartChanged =
-    isEdit && existing && existing.use_in.includes('smart_columns') !== useIn.includes('smart_columns');
-  const madePrivate = isEdit && existing?.visibility === 'public' && visibility === 'private';
+    existing !== null &&
+    existing.use_in.includes('smart_columns') !==
+      useIn.includes('smart_columns');
+  const madePrivate =
+    existing?.scope === 'account' &&
+    existing.visibility === 'public' &&
+    target === 'private';
+  const showWho = existing ? !editingOrg : targets.length > 1;
+
+  const plural = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
+  const submitLabel = isEdit
+    ? busy
+      ? replacement
+        ? 'Replacing…'
+        : 'Saving…'
+      : 'Save changes'
+    : busy
+      ? 'Uploading…'
+      : !listMode || queued.length === 0
+        ? 'Upload'
+        : isRetry
+          ? `Retry ${plural(queued.length)}`
+          : `Upload ${plural(queued.length)}`;
 
   return (
     <Sheet
       ref={sheetRef}
-      open={open}
+      open
       onClose={onClose}
-      title={isEdit ? 'Edit document' : isBatch ? 'Upload documents' : 'Upload document'}
+      wide={listMode}
+      title={isEdit ? 'Edit document' : 'Upload documents'}
       description={
-        isOrg
-          ? isBatch
-            ? 'Organization documents — available on every account'
-            : 'Organization document — available on every account'
+        context.kind === 'organization' || editingOrg
+          ? 'Organization document — available on every account'
           : `For ${account}`
       }
-      wide={isBatch}
       footer={
         <>
           <button
@@ -308,154 +436,192 @@ export function DocumentFormSheet({
             onClick={() => sheetRef.current?.requestClose()}
             className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
           >
-            {rows?.some((r) => r.status === 'done') ? 'Close' : 'Cancel'}
+            {anyUploaded ? 'Close' : 'Cancel'}
           </button>
           <button
-            type="button"
-            onClick={() => void submit()}
+            type="submit"
+            form="document-form"
             disabled={!canSubmit}
             className="flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {busy && <Loader2 size={15} className="animate-spin" />}
-            {isEdit
-              ? busy
-                ? 'Saving…'
-                : 'Save changes'
-              : busy
-                ? 'Uploading…'
-                : isBatch
-                  ? toUpload.some((r) => r.status === 'failed')
-                    ? `Retry ${toUpload.length} ${toUpload.length === 1 ? 'file' : 'files'}`
-                    : `Upload ${toUpload.length} ${toUpload.length === 1 ? 'document' : 'documents'}`
-                  : 'Upload'}
+            {busy && (
+              <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+            )}
+            {submitLabel}
           </button>
         </>
       }
     >
       <form
+        id="document-form"
         className="space-y-6"
+        noValidate
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
       >
-        {/* File */}
-        <Field
-          label={isBatch ? 'Files' : 'File'}
-          required={!isEdit}
-          hint={
-            isBatch
-              ? `Untick files you don't want. You can rename each one. Up to ${MAX_BATCH_FILES} files per upload.`
-              : undefined
-          }
-        >
-          {rows ? (
+        <Field label={isEdit || single ? 'File' : 'Files'} required={!isEdit}>
+          {existing ? (
             <>
-              <FileSelectionList
-                rows={rows}
-                selected={selected}
-                busy={busy}
-                onToggle={toggleRow}
-                onSelectAll={selectAll}
-                onClearSelection={() => setSelected(new Set())}
-                onRename={(id, value) => updateRow(id, { name: value })}
-                onAddMore={() => fileInputRef.current?.click()}
-              />
-              {!busy && !rows.some((r) => r.status === 'done') && (
-                <button
-                  type="button"
-                  onClick={resetBatch}
-                  className="mt-2 text-xs font-medium text-gray-500 hover:text-gray-700"
+              {replacement ? (
+                <FileCard
+                  fileName={replacement.name}
+                  size={replacement.size}
+                  highlighted
                 >
-                  Choose different files
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setReplacement(null)}
+                    disabled={busy}
+                    aria-label="Keep the current file"
+                    title="Keep the current file"
+                    className="rounded-lg p-1.5 text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50"
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </FileCard>
+              ) : (
+                <FileCard
+                  fileName={existing.file_name}
+                  size={existing.size_bytes}
+                >
+                  <button
+                    type="button"
+                    onClick={() => replaceInputRef.current?.click()}
+                    disabled={!canPick}
+                    className="flex shrink-0 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    Replace file
+                  </button>
+                </FileCard>
               )}
-              {!batchNamesOk && (
-                <p className="mt-2 text-xs text-red-600">Every selected file needs a name.</p>
+              <input
+                ref={replaceInputRef}
+                type="file"
+                accept={rules.allowed_extensions.join(',')}
+                aria-label="Choose a replacement file"
+                className="hidden"
+                onChange={(e) => {
+                  const picked = e.target.files
+                    ? Array.from(e.target.files)
+                    : [];
+                  e.target.value = '';
+                  pickReplacement(picked);
+                }}
+              />
+              {replacement && (
+                <Note icon={Info} tone="amber" className="mt-2">
+                  Saving replaces “{existing.file_name}” with this file. The
+                  document is uploaded again, so its status starts over
+                  {editingOrg
+                    ? ' and people’s “Use in my chats” choices are reset'
+                    : ''}
+                  .
+                </Note>
               )}
             </>
-          ) : reading ? (
-            <div className="flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-brand-200 bg-brand-50/40 px-6 py-10 text-sm text-brand-700">
-              <Loader2 size={16} className="animate-spin" />
-              Reading files…
-            </div>
-          ) : existing ? (
-            <div className="flex items-center gap-3 rounded-xl border border-gray-200 bg-gray-50/60 p-3">
-              <FileBadge fileName={existing.file_name} />
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-gray-900">{existing.file_name}</p>
-                <p className="text-xs text-gray-500">
-                  {KIND_LABEL[fileKind(existing.file_name)]} · {formatBytes(existing.size_bytes)}
-                </p>
-              </div>
-            </div>
-          ) : file ? (
-            <div className="flex items-center gap-3 rounded-xl border border-brand-200 bg-brand-50/40 p-3">
-              <FileBadge fileName={file.name} />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-gray-900">{file.name}</p>
-                <p className="text-xs text-gray-500">
-                  {KIND_LABEL[fileKind(file.name)]} · {formatBytes(file.size)}
-                </p>
-              </div>
+          ) : single ? (
+            <FileCard fileName={single.name} size={single.size} highlighted>
               <button
                 type="button"
-                onClick={() => setFile(null)}
+                onClick={() => setSingle(null)}
+                disabled={busy}
                 aria-label="Remove file"
-                className="rounded-lg p-1.5 text-gray-400 hover:bg-white hover:text-gray-600"
+                className="rounded-lg p-1.5 text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50"
               >
-                <X size={16} />
+                <X size={16} aria-hidden="true" />
               </button>
-            </div>
+            </FileCard>
+          ) : listMode ? (
+            <FileSelectionList
+              files={batch}
+              rules={rules}
+              busy={busy || reading}
+              onChange={patchFile}
+              onSelectAll={() =>
+                setBatch((prev) => tickWithinLimits(prev, rules))
+              }
+              onClearSelection={() => setBatch(clearSelection)}
+              onAddFiles={() => fileInputRef.current?.click()}
+              onDropFiles={(files) => void pickFiles(files)}
+            />
           ) : (
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
+              disabled={!canPick}
               onDragOver={(e) => {
                 e.preventDefault();
-                setDragging(true);
+                if (canPick) setDragging(true);
               }}
               onDragLeave={() => setDragging(false)}
               onDrop={(e) => {
                 e.preventDefault();
                 setDragging(false);
-                void pickFiles(Array.from(e.dataTransfer.files));
+                void pickFiles(e.dataTransfer.files);
               }}
-              className={`flex w-full flex-col items-center gap-2 rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors ${
+              className={`flex w-full flex-col items-center gap-2 rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors disabled:cursor-wait ${
                 dragging
                   ? 'border-brand-500 bg-brand-50'
-                  : 'border-gray-200 bg-gray-50/50 hover:border-brand-300 hover:bg-brand-50/40'
+                  : fileErrors.length > 0
+                    ? 'border-red-300 bg-red-50/30'
+                    : 'border-gray-200 bg-gray-50/50 hover:border-brand-300 hover:bg-brand-50/40'
               }`}
             >
               <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-brand-600 shadow-xs ring-1 ring-gray-200">
-                <Upload size={18} />
+                {reading || !loadedRules ? (
+                  <Loader2
+                    size={18}
+                    className="animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Upload size={18} aria-hidden="true" />
+                )}
               </span>
               <span className="text-sm font-medium text-gray-900">
-                Drag and drop files or a zip, or <span className="text-brand-600">browse</span>
+                {reading ? (
+                  'Reading files…'
+                ) : (
+                  <>
+                    Drag and drop files or a .zip, or{' '}
+                    <span className="text-brand-600">browse</span>
+                  </>
+                )}
               </span>
               <span className="text-xs text-gray-500">
-                {SUPPORTED_TYPES_LABEL} · up to {MAX_FILE_LABEL} each
-              </span>
-              <span className="text-xs text-gray-500">
-                Up to {MAX_BATCH_FILES} files at once, or a .zip of up to {MAX_FILE_LABEL}
+                {SUPPORTED_TYPES_LABEL} · up to{' '}
+                {formatBytes(rules.max_file_bytes)} each
               </span>
             </button>
+          )}
+          {listMode && reading && (
+            <p
+              className="mt-2 flex items-center gap-1.5 text-xs text-gray-500"
+              aria-live="polite"
+            >
+              <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+              Reading files…
+            </p>
           )}
           <input
             ref={fileInputRef}
             type="file"
-            multiple={!isEdit}
-            accept={UPLOAD_ACCEPT_ATTRIBUTE}
+            multiple
+            accept={acceptAttribute(rules)}
+            aria-label="Choose files"
             className="hidden"
             onChange={(e) => {
-              void pickFiles(Array.from(e.target.files ?? []));
+              const picked = e.target.files ? Array.from(e.target.files) : [];
               e.target.value = '';
+              void pickFiles(picked);
             }}
           />
-          {fileError && <p className="mt-2 text-xs text-red-600">{fileError}</p>}
-          {pickErrors.length > 0 && (
-            <div className="mt-2 space-y-1">
-              {pickErrors.map((message) => (
+          {fileErrors.length > 0 && (
+            <div role="alert" className="mt-2 space-y-1">
+              {fileErrors.map((message) => (
                 <p key={message} className="text-xs text-red-600">
                   {message}
                 </p>
@@ -464,29 +630,23 @@ export function DocumentFormSheet({
           )}
         </Field>
 
-        {isBatch ? (
+        {listMode ? (
           <Note icon={Info} tone="brand">
-            The settings below apply to every selected file. You can change each document
-            afterwards.
+            {SHARED_SETTINGS_NOTE}
           </Note>
         ) : (
-          /* Name */
           <Field label="Name" required htmlFor="document-name">
             <input
               id="document-name"
               value={name}
-              maxLength={NAME_MAX}
-              onChange={(e) => {
-                setName(e.target.value);
-                setNameTouched(true);
-              }}
+              maxLength={rules.name_max}
+              onChange={(e) => setName(e.target.value)}
               placeholder="e.g. FY27 account plan"
               className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-brand-500 focus:outline-hidden focus:ring-2 focus:ring-brand-500/15"
             />
           </Field>
         )}
 
-        {/* Instructions */}
         <Field
           label="When to use"
           optional
@@ -496,54 +656,57 @@ export function DocumentFormSheet({
           <textarea
             id="document-instructions"
             value={instructions}
-            maxLength={INSTRUCTIONS_MAX}
+            maxLength={rules.instructions_max}
             onChange={(e) => setInstructions(e.target.value)}
             rows={3}
             placeholder="e.g. Use for questions about contract terms, pricing tiers and renewal dates."
             className="w-full resize-none rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-brand-500 focus:outline-hidden focus:ring-2 focus:ring-brand-500/15"
           />
-          <p className="mt-1 text-right text-[11px] text-gray-400">
-            {instructions.length}/{INSTRUCTIONS_MAX}
+          <p className="mt-1 text-right text-[11px] text-gray-500">
+            {instructions.length}/{rules.instructions_max}
           </p>
         </Field>
 
-        {/* Visibility */}
-        {isOrg ? (
-          <Field label="Who can use it">
-            <Note icon={Users}>
-              Everyone in the organization, on every account. People can turn it off for
-              their own chats.
-            </Note>
-          </Field>
-        ) : (
+        {showWho ? (
           <Field label="Who can see it">
-            <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Who can see it">
-              <OptionCard
-                kind="radio"
-                selected={visibility === 'private'}
-                onSelect={() => setVisibility('private')}
-                icon={Lock}
-                title="Private"
-                description="Only you."
-              />
-              <OptionCard
-                kind="radio"
-                selected={visibility === 'public'}
-                onSelect={() => setVisibility('public')}
-                icon={Users}
-                title="Public"
-                description={`Everyone who can open ${account}.`}
-              />
+            <div
+              className="grid gap-2 sm:grid-cols-2"
+              role="radiogroup"
+              aria-label="Who can see it"
+            >
+              {(isEdit
+                ? (['private', 'public'] as UploadTarget[])
+                : targets
+              ).map((t) => (
+                <OptionCard
+                  key={t}
+                  kind="radio"
+                  selected={target === t}
+                  onSelect={() => setTarget(t)}
+                  icon={TARGET_ICON[t]}
+                  title={TARGET_TITLE[t]}
+                  description={targetDescription(t, account)}
+                  wide={t === 'organization'}
+                />
+              ))}
             </div>
             {madePrivate && (
               <Note icon={Info} tone="amber" className="mt-2">
-                Others lose access. Their smart columns stop using it after the next refresh.
+                Others lose access to it, and their settings for it are cleared.
               </Note>
             )}
           </Field>
+        ) : (
+          isOrg && (
+            <Field label="Who can use it">
+              <Note icon={Users}>
+                Everyone in the organization, on every account. People can turn
+                it off for their own chats.
+              </Note>
+            </Field>
+          )
         )}
 
-        {/* Features */}
         <Field label="Use in" hint="Choose where the AI can use this document.">
           <div className="space-y-2">
             <OptionCard
@@ -555,7 +718,7 @@ export function DocumentFormSheet({
               description={
                 isOrg
                   ? 'The assistant can answer from it in any chat, on any account.'
-                  : visibility === 'private'
+                  : target === 'private'
                     ? `The assistant can answer from it in your chats about ${account}.`
                     : `The assistant can answer from it in everyone's chats about ${account}.`
               }
@@ -569,7 +732,7 @@ export function DocumentFormSheet({
               description={
                 isOrg
                   ? 'Standard smart columns use it on every account from their next refresh. Custom columns don’t use organization documents.'
-                  : visibility === 'private'
+                  : target === 'private'
                     ? `All your custom smart columns for ${account} use it from their next refresh.`
                     : `Everyone's custom smart columns for ${account} use it from their next refresh.`
               }
@@ -577,18 +740,43 @@ export function DocumentFormSheet({
           </div>
           {useIn.length === 0 && (
             <Note icon={Info} tone="amber" className="mt-2">
-              The document is stored but the AI won't use it.
+              The document is stored but the AI won’t use it.
             </Note>
           )}
           {smartChanged && (
             <Note icon={Info} className="mt-2">
-              Smart columns pick up this change at their next refresh. Chat uses it right away.
+              Smart columns pick up this change at their next refresh. Chat uses
+              it right away.
             </Note>
           )}
         </Field>
 
+        {progress !== null && (
+          <div className="space-y-1.5" aria-live="polite">
+            <div
+              role="progressbar"
+              aria-label="Upload progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={progress}
+              className="h-1.5 overflow-hidden rounded-full bg-gray-100"
+            >
+              <div
+                className="h-full rounded-full bg-brand-600 transition-[width]"
+                style={{ width: `${progress}%` }}
+              />
+            </div>
+            <p className="text-xs text-gray-500">
+              {progress < 100 ? `Uploading… ${progress}%` : 'Finishing upload…'}
+            </p>
+          </div>
+        )}
+
         {submitError && (
-          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+          <div
+            role="alert"
+            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+          >
             {submitError}
           </div>
         )}
@@ -597,9 +785,86 @@ export function DocumentFormSheet({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Form bits
-// ---------------------------------------------------------------------------
+const TARGET_ICON: Record<UploadTarget, LucideIcon> = {
+  private: Lock,
+  public: Users,
+  organization: Building2,
+};
+
+const TARGET_TITLE: Record<UploadTarget, string> = {
+  private: 'Private',
+  public: 'Public',
+  organization: 'Organization',
+};
+
+function targetDescription(target: UploadTarget, account: string): string {
+  switch (target) {
+    case 'private':
+      return 'Only you.';
+    case 'public':
+      return `Everyone who can open ${account}.`;
+    case 'organization':
+      return 'Everyone, on every account. Only administrators can change it.';
+  }
+}
+
+/** PATCH body with only the fields that changed. */
+function editChanges(
+  doc: Document,
+  next: {
+    name: string;
+    instructions: string;
+    visibility: Document['visibility'];
+    use_in: DocumentFeature[];
+  }
+): UpdateDocumentInput {
+  const changes: UpdateDocumentInput = {};
+  if (next.name !== doc.name) changes.name = next.name;
+  if (next.instructions !== (doc.instructions ?? '')) {
+    changes.instructions = next.instructions || null;
+  }
+  if (doc.scope === 'account' && next.visibility !== doc.visibility) {
+    changes.visibility = next.visibility;
+  }
+  const sameUse =
+    next.use_in.length === doc.use_in.length &&
+    next.use_in.every((f) => doc.use_in.includes(f));
+  if (!sameUse) changes.use_in = next.use_in;
+  return changes;
+}
+
+// ---- Form bits -----------------------------------------------------------
+
+function FileCard({
+  fileName,
+  size,
+  highlighted,
+  children,
+}: {
+  fileName: string;
+  size: number;
+  highlighted?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div
+      className={`flex items-center gap-3 rounded-xl border p-3 ${
+        highlighted
+          ? 'border-brand-200 bg-brand-50/40'
+          : 'border-gray-200 bg-gray-50/60'
+      }`}
+    >
+      <FileBadge fileName={fileName} />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium text-gray-900">{fileName}</p>
+        <p className="text-xs text-gray-500">
+          {KIND_LABEL[fileKind(fileName)]} · {formatBytes(size)}
+        </p>
+      </div>
+      {children}
+    </div>
+  );
+}
 
 function Field({
   label,
@@ -621,8 +886,16 @@ function Field({
       <div className="mb-1.5">
         <label htmlFor={htmlFor} className="text-sm font-medium text-gray-900">
           {label}
-          {required && <span className="ml-0.5 text-red-500">*</span>}
-          {optional && <span className="ml-1.5 text-xs font-normal text-gray-400">Optional</span>}
+          {required && (
+            <span className="ml-0.5 text-red-500" aria-hidden="true">
+              *
+            </span>
+          )}
+          {optional && (
+            <span className="ml-1.5 text-xs font-normal text-gray-500">
+              Optional
+            </span>
+          )}
         </label>
         {hint && <p className="text-xs text-gray-500">{hint}</p>}
       </div>
@@ -638,6 +911,7 @@ function OptionCard({
   icon: Icon,
   title,
   description,
+  wide,
 }: {
   kind: 'radio' | 'checkbox';
   selected: boolean;
@@ -645,6 +919,8 @@ function OptionCard({
   icon: LucideIcon;
   title: string;
   description: string;
+  /** Span both columns of a two-column grid. */
+  wide?: boolean;
 }) {
   return (
     <button
@@ -652,7 +928,9 @@ function OptionCard({
       role={kind}
       aria-checked={selected}
       onClick={onSelect}
-      className={`flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors ${
+      className={`flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500 ${
+        wide ? 'sm:col-span-2' : ''
+      } ${
         selected
           ? 'border-brand-500 bg-brand-50/60 ring-1 ring-brand-500'
           : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
@@ -663,11 +941,13 @@ function OptionCard({
           selected ? 'bg-brand-600 text-white' : 'bg-gray-100 text-gray-500'
         }`}
       >
-        <Icon size={16} />
+        <Icon size={16} aria-hidden="true" />
       </span>
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-medium text-gray-900">{title}</span>
-        <span className="mt-0.5 block text-xs leading-relaxed text-gray-500">{description}</span>
+        <span className="mt-0.5 block text-xs leading-relaxed text-gray-500">
+          {description}
+        </span>
       </span>
       <span
         aria-hidden="true"
@@ -703,8 +983,10 @@ export function Note({
     brand: 'border-brand-100 bg-brand-50/60 text-brand-800',
   };
   return (
-    <div className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed ${tones[tone]} ${className}`}>
-      <Icon size={14} className="mt-0.5 shrink-0" />
+    <div
+      className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed ${tones[tone]} ${className}`}
+    >
+      <Icon size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
       <span>{children}</span>
     </div>
   );

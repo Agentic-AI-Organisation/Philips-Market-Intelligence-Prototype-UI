@@ -10,11 +10,8 @@
 
 import type { ChatSource } from '~/api/client';
 import type { ChatSession } from '~/api/chat';
-import type { ChatAttachment } from '~/api/documents';
 
-import { findAccount } from './data/accounts';
 import { answerFor, titleFor } from './data/chatAnswers';
-import { chatAttachments, type StoredAttachment } from './data/documents';
 import { documentAnswer } from './docAnswers';
 import { combineAnswers, isNotesListQuestion, noteAnswer } from './noteAnswers';
 import { reply, route } from './server';
@@ -23,7 +20,7 @@ import { bodyOf, queryOne, sleep, uuid } from './util';
 interface StoredMessage {
   role: 'user' | 'assistant';
   content: string;
-  metadata: { sources?: ChatSource[]; attachments?: ChatAttachment[] } | null;
+  metadata: { sources?: ChatSource[] } | null;
   created_at: string;
 }
 
@@ -37,8 +34,6 @@ interface StoredChat {
   pinned_at: string | null;
   active: boolean;
   messages: StoredMessage[];
-  /** Files attached in this chat — usable by this chat only. */
-  attachment_ids: string[];
 }
 
 const chats = new Map<string, StoredChat>();
@@ -50,43 +45,61 @@ function materializeTitle(chat: StoredChat) {
   }
 }
 
-function publicAttachment(att: StoredAttachment): ChatAttachment {
-  return {
-    attachment_id: att.attachment_id,
-    file_name: att.file_name,
-    content_type: att.content_type,
-    size_bytes: att.size_bytes,
-  };
+/**
+ * The source's type, as chatquery-api sends it: "notes" for the user's
+ * notes, "external" for web research. Uploaded documents stay untyped, so
+ * the UI lists them under "Other sources" with their detail line.
+ */
+function typed(source: ChatSource): ChatSource {
+  if (source.source_type) return source;
+  if (source.note_id) return { ...source, source_type: 'notes' };
+  if (source.research_group === 'Documents') return source;
+  return { ...source, source_type: 'external' };
 }
 
-function appendExchange(
-  chat: StoredChat,
-  question: string,
-  at: number,
-  turnAttachments: StoredAttachment[] = []
-) {
-  const earlier = chat.attachment_ids
-    .map((id) => chatAttachments.get(id))
-    .filter((a): a is StoredAttachment => Boolean(a));
-  // The user's own notes for this account are searched on every turn (except
-  // when the turn is about a file just attached); documents as before.
-  const notesPart =
-    turnAttachments.length > 0 ? null : noteAnswer(chat.account_id, question);
+/**
+ * chatquery-api's citation_style "paragraph": instead of inline [n] markers,
+ * each paragraph / bullet group ends with one token naming its sources,
+ * e.g. [[src:1,3]]. The UI shows the token as a source chip.
+ */
+export function toParagraphTokens(answer: string): string {
+  return answer
+    .split(/\n{2,}/)
+    .map((block) => {
+      const used: number[] = [];
+      const stripped = block.replace(/ ?\[(\d+)\](?!\()/g, (_m, n: string) => {
+        const index = Number(n);
+        if (!used.includes(index)) used.push(index);
+        return '';
+      });
+      if (used.length === 0) return block;
+      const token = `[[src:${used.join(',')}]]`;
+      // A table can't take the token on its last row: give it its own line.
+      return /^\s*\|/.test(stripped.split('\n').at(-1) ?? '')
+        ? `${stripped}\n\n${token}`
+        : `${stripped.replace(/\s+$/, '')} ${token}`;
+    })
+    .join('\n\n');
+}
+
+function appendExchange(chat: StoredChat, question: string, at: number) {
+  // The user's own notes for this account are searched on every turn, and
+  // the account's documents too.
+  const notesPart = noteAnswer(chat.account_id, question);
   const docsPart = isNotesListQuestion(question)
     ? null
-    : documentAnswer(chat.account_id, question, turnAttachments, earlier);
-  const { answer, sources } =
+    : documentAnswer(chat.account_id, question);
+  const raw =
     notesPart && docsPart
       ? combineAnswers(notesPart, docsPart)
       : (notesPart ?? docsPart ?? answerFor(chat.account_id, question));
-  chat.attachment_ids.push(...turnAttachments.map((a) => a.attachment_id));
+  const answer = toParagraphTokens(raw.answer);
+  const sources = raw.sources.map(typed);
   chat.messages.push(
     {
       role: 'user',
       content: question,
-      metadata: turnAttachments.length
-        ? { attachments: turnAttachments.map(publicAttachment) }
-        : null,
+      metadata: null,
       created_at: new Date(at).toISOString(),
     },
     {
@@ -133,7 +146,6 @@ for (const seed of SEED_CHATS) {
     pinned_at: seed.pinnedHoursAgo ? new Date(Date.now() - seed.pinnedHoursAgo * HOUR).toISOString() : null,
     active: true,
     messages: [],
-    attachment_ids: [],
   };
   seed.questions.forEach((q, i) => appendExchange(chat, q, start + i * 5 * 60_000));
   chats.set(chat.chat_id, chat);
@@ -188,19 +200,8 @@ route(
     if (!str(body.user_id)) return missing('user_id', 'body');
     if (!str(body.session_id)) return missing('session_id', 'body');
 
-    const attachmentIds = Array.isArray(body.attachment_ids)
-      ? body.attachment_ids.filter((id): id is string => typeof id === 'string')
-      : [];
-    const turnAttachments = attachmentIds
-      .map((id) => chatAttachments.get(id))
-      .filter((a): a is StoredAttachment => Boolean(a && a.account_id === accountId));
-    if (turnAttachments.length !== attachmentIds.length) {
-      return reply(404, { detail: 'Attachment not found' });
-    }
-
-    // ~1.5–2.5 s total "thinking" time (route delay + jitter), plus ~2.5 s
-    // to extract the contents of files attached to this message.
-    await sleep(Math.floor(Math.random() * 1000) + (turnAttachments.length ? 2500 : 0));
+    // ~1.5–2.5 s total "thinking" time (route delay + jitter).
+    await sleep(Math.floor(Math.random() * 1000));
     if (req.signal?.aborted) {
       const error = new Error('canceled');
       error.name = 'CanceledError';
@@ -224,12 +225,11 @@ route(
         pinned_at: null,
         active: true,
         messages: [],
-        attachment_ids: [],
       };
       chats.set(chat.chat_id, chat);
     }
 
-    const { answer, sources } = appendExchange(chat, query, Date.now() - 1000, turnAttachments);
+    const { answer, sources } = appendExchange(chat, query, Date.now() - 1000);
     if (isNew || (chat.title === null && !chat.pending_title)) {
       // Title is generated in the background after the first turn.
       chat.pending_title = { value: titleFor(query, accountId), at: Date.now() + 2500 };
@@ -241,14 +241,7 @@ route(
     return {
       chat_id: chat.chat_id,
       answer,
-      sources: sources.map((s) => ({
-        ...s,
-        source_type: s.note_id
-          ? 'notes'
-          : s.document_id || s.attachment_id
-            ? 'documents'
-            : (dataSources[0] ?? 'external'),
-      })),
+      sources,
       data_sources: sources.length ? dataSources : [],
     };
   },

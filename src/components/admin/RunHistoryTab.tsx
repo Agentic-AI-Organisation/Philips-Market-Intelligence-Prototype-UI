@@ -8,6 +8,7 @@ import {
   type RunHistoryJob,
   type TriggerType,
 } from '~/api/scheduling';
+import { LoadingIndicator } from '~/components/LoadingIndicator';
 import { accessDeniedMessage, isAccessDenied } from '~/utils/adminRole';
 import { formatUtc } from '~/utils/scheduleTime';
 
@@ -43,13 +44,13 @@ const STATUS_META: Record<
   },
   processing: {
     label: 'Processing',
-    classes: 'bg-blue-50 text-blue-700 ring-blue-600/20',
-    dot: 'bg-blue-600',
+    classes: 'bg-info-50 text-info-700 ring-info-600/20',
+    dot: 'bg-info-600',
   },
   in_progress: {
     label: 'In progress',
-    classes: 'bg-sky-50 text-sky-700 ring-sky-600/20',
-    dot: 'bg-sky-500',
+    classes: 'bg-brand-50 text-brand-700 ring-brand-600/20',
+    dot: 'bg-brand-500',
   },
   completed: {
     label: 'Completed',
@@ -63,8 +64,8 @@ const STATUS_META: Record<
   },
   dead_letter: {
     label: 'Dead letter',
-    classes: 'bg-violet-50 text-violet-700 ring-violet-600/20',
-    dot: 'bg-violet-600',
+    classes: 'bg-warning-50 text-warning-800 ring-warning-600/25',
+    dot: 'bg-warning-600',
   },
 };
 
@@ -299,7 +300,14 @@ export function RunHistoryTab() {
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-100">
+              <tbody className="rise-in-stagger divide-y divide-gray-100">
+                {loading && (
+                  <tr>
+                    <td colSpan={8} className="px-5 pt-4 pb-1">
+                      <LoadingIndicator label="Loading run history…" />
+                    </td>
+                  </tr>
+                )}
                 {loading &&
                   Array.from({ length: 5 }).map((_, i) => (
                     <tr key={i}>
@@ -384,14 +392,14 @@ export function RunHistoryTab() {
                               >
                                 <ChevronDown
                                   size={16}
-                                  className={`transition-transform ${expanded ? 'rotate-180' : ''}`}
+                                  className={`transition-transform duration-base ease-standard ${expanded ? 'rotate-180' : ''}`}
                                 />
                               </button>
                             ) : null}
                           </td>
                         </tr>
                         {expanded && row.error_message && (
-                          <tr className="bg-red-50/50">
+                          <tr className="animate-collapse-in bg-red-50/50">
                             <td colSpan={8} className="px-5 py-3">
                               <p className="mb-1 text-xs font-medium text-red-700">
                                 Error

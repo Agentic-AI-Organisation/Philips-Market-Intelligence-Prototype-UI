@@ -1,11 +1,12 @@
 /**
- * research-api smart columns: GET /signal-columns (+ personal CRUD and
- * preferences), per-user standard-column show/hide, the admin standard
- * catalog (/standard-signals), notification subscriptions, and the legacy
+ * research-api smart columns: GET /personal-signals (+ personal CRUD and
+ * preferences), per-user standard-column show/hide (/standard-signals/...),
+ * the admin standard catalog (/standard-signals), notification
+ * subscriptions, the Deep dive question for a cell, and the legacy
  * /account-signals + personal-signal generation triggers.
  */
 
-import { findAccount, indexOfAccount } from './data/accounts';
+import { findAccount, indexOfAccount, profileFor } from './data/accounts';
 import {
   GENERATION_DELAY_MS,
   ROW_ID_STRIDE,
@@ -21,10 +22,12 @@ import {
   standardSubscriptions,
   type PersonalColumn,
 } from './data/signals';
+import { buildDeepDiveQuery } from './deepDive';
 import { smartColumnNote } from './docAnswers';
 import { notFound, reply, route, type MockRequest } from './server';
 import {
   CURRENT_USER,
+  accountNotFound,
   bodyOf,
   nowIso,
   queryAll,
@@ -41,7 +44,7 @@ function normalizeTitle(t: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Row builders (GET /signal-columns shape)
+// Row builders (GET /personal-signals shape)
 // ---------------------------------------------------------------------------
 
 interface SignalColumnRow {
@@ -55,6 +58,7 @@ interface SignalColumnRow {
   signal_output: string | null;
   column_order: number | null;
   is_subscribed: boolean | null;
+  citation_sources: Record<string, string>;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -84,6 +88,7 @@ function personalRow(col: PersonalColumn, accountId: string): SignalColumnRow {
     signal_output: cell.output,
     column_order: col.column_order,
     is_subscribed: col.subscribed,
+    citation_sources: cell.citation_sources ?? {},
     created_by: CURRENT_USER,
     created_at: col.created_at,
     updated_at: cell.output === null ? col.updated_at : cell.updated_at,
@@ -119,6 +124,7 @@ function signalColumnRows(accountIds: string[]): SignalColumnRow[] {
         signal_output: cell.output,
         column_order: standardPrefs.get(c.id)?.column_order ?? c.default_column_order,
         is_subscribed: null,
+        citation_sources: cell.citation_sources ?? {},
         created_by: null,
         created_at: cell.updated_at,
         updated_at: cell.updated_at,
@@ -151,10 +157,10 @@ function nextColumnOrder(): number {
 }
 
 // ---------------------------------------------------------------------------
-// GET /signal-columns + personal column CRUD
+// GET /personal-signals + personal column CRUD
 // ---------------------------------------------------------------------------
 
-route('research', 'GET', '/signal-columns', (req) =>
+route('research', 'GET', '/personal-signals', (req) =>
   signalColumnRows(requestedAccounts(req))
 );
 
@@ -182,7 +188,7 @@ function accountForRowId(id: number): string {
   return allAccountIds()[index] ?? allAccountIds()[0];
 }
 
-route('research', 'POST', '/signal-columns', (req) => {
+route('research', 'POST', '/personal-signals', (req) => {
   const body = bodyOf(req);
   const title = trimmedString(body.signal_title);
   const prompt = trimmedString(body.signal_prompt);
@@ -210,7 +216,7 @@ route('research', 'POST', '/signal-columns', (req) => {
   );
 });
 
-route('research', 'PATCH', '/signal-columns/:id', (req) => {
+route('research', 'PATCH', '/personal-signals/:id', (req) => {
   const col = findPersonal(req.params.id);
   const body = bodyOf(req);
   const title = trimmedString(body.signal_title);
@@ -235,13 +241,13 @@ route('research', 'PATCH', '/signal-columns/:id', (req) => {
   return personalRow(col, accountForRowId(Number(req.params.id)));
 });
 
-route('research', 'DELETE', '/signal-columns/:id', (req) => {
+route('research', 'DELETE', '/personal-signals/:id', (req) => {
   const col = findPersonal(req.params.id);
   personalColumns.splice(personalColumns.indexOf(col), 1);
   return reply(204, null);
 });
 
-route('research', 'PUT', '/signal-columns/:id/preference', (req) => {
+route('research', 'PUT', '/personal-signals/:id/preference', (req) => {
   const col = findPersonal(req.params.id);
   const order = bodyOf(req).column_order;
   if (typeof order === 'number' && Number.isFinite(order)) col.column_order = order;
@@ -270,7 +276,7 @@ function prefResponse(standardColumnId: number) {
   };
 }
 
-route('research', 'GET', '/signal-columns/standard/available', () =>
+route('research', 'GET', '/standard-signals/available', () =>
   catalog
     .filter((c) => c.is_active && !standardPrefs.get(c.id)?.is_visible)
     .sort((a, b) => a.default_column_order - b.default_column_order)
@@ -282,7 +288,7 @@ route('research', 'GET', '/signal-columns/standard/available', () =>
     }))
 );
 
-route('research', 'POST', '/signal-columns/standard/:id', (req) => {
+route('research', 'POST', '/standard-signals/:id/subscribe', (req) => {
   const id = Number(req.params.id);
   const entry = catalog.find((c) => c.id === id && c.is_active);
   if (!entry) return notFound(`Standard signal ${req.params.id} not found`);
@@ -300,7 +306,7 @@ route('research', 'POST', '/signal-columns/standard/:id', (req) => {
   return reply(201, prefResponse(id));
 });
 
-route('research', 'PUT', '/signal-columns/standard/:id/preference', (req) => {
+route('research', 'PUT', '/standard-signals/:id/preference', (req) => {
   const id = Number(req.params.id);
   const pref = standardPrefs.get(id);
   if (!pref) {
@@ -455,7 +461,7 @@ function regeneratePersonal() {
 }
 
 route('research', 'POST', '/accounts/:accountId/signals/generate-personal', (req) => {
-  if (!findAccount(req.params.accountId)) return notFound(`Account ${req.params.accountId} not found`);
+  if (!findAccount(req.params.accountId)) return accountNotFound(req.params.accountId);
   regeneratePersonal();
   return {
     status: 'generation_triggered',
@@ -479,5 +485,27 @@ route('research', 'POST', '/signals/generate-personal', () => {
     status: 'generation_triggered',
     detail: `Triggered ${ids.length} job(s) — signals will populate as research-agent processes each one.`,
     job_ids: ids.map(() => uuid()),
+  };
+});
+
+// Deep dive on one smart-column cell: { signal_id, account_id } -> { query }.
+// signal_id is the row id (negative for standard columns).
+route('research', 'POST', '/signals/deep-dive-query', (req) => {
+  const body = bodyOf(req);
+  const accountId = trimmedString(body.account_id);
+  const signalId = body.signal_id;
+  if (!accountId) return unprocessable('Field required', ['body', 'account_id']);
+  if (typeof signalId !== 'number') return unprocessable('Field required', ['body', 'signal_id']);
+  if (!findAccount(accountId)) return accountNotFound(accountId);
+  const row = signalColumnRows([accountId]).find((r) => r.id === signalId);
+  if (!row || !row.signal_output) return notFound('Signal not found for this account');
+  return {
+    query: buildDeepDiveQuery({
+      accountName: profileFor(accountId)?.name ?? accountId,
+      title: row.signal_title,
+      signalPrompt: row.signal_prompt,
+      summary: row.signal_output,
+      tags: [...new Set(Object.values(row.citation_sources))],
+    }),
   };
 });

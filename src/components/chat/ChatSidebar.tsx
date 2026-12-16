@@ -1,15 +1,15 @@
 import {
   ChevronDown,
   ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
-  Plus,
   Search,
+  PanelLeft,
   SlidersHorizontal,
+  SquarePen,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ChatSession } from '~/api/chat';
+import { prefersReducedMotion, SIDEBAR_CLOSE_MS } from '~/utils/motion';
 
 import { ChatListItem } from './ChatListItem';
 
@@ -127,12 +127,50 @@ export function ChatSidebar({
   const [groupBy, setGroupBy] = useState<GroupBy>('recency');
   const [filterOpen, setFilterOpen] = useState(false);
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
-  const [collapsed, setCollapsed] = useState(readCollapsed);
-  const toggleCollapsed = () =>
-    setCollapsed((prev) => {
-      writeCollapsed(!prev);
-      return !prev;
+  // Account groups (Group by → Account) the user has folded away.
+  const [collapsedAccounts, setCollapsedAccounts] = useState<Set<string>>(
+    () => new Set()
+  );
+  const toggleAccountGroup = (accountId: string) =>
+    setCollapsedAccounts((prev) => {
+      const next = new Set(prev);
+      if (next.has(accountId)) next.delete(accountId);
+      else next.add(accountId);
+      return next;
     });
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  // Animate only after the user has toggled it, so the sidebar doesn't grow
+  // or shrink on page load.
+  const [animateWidth, setAnimateWidth] = useState(false);
+  // Closing: the full list stays on screen, fades out and shrinks to the
+  // rail's width; then the rail replaces it.
+  const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(closeTimerRef.current), []);
+  const expand = () => {
+    clearTimeout(closeTimerRef.current);
+    setClosing(false);
+    writeCollapsed(false);
+    setCollapsed(false);
+  };
+  const toggleCollapsed = () => {
+    setAnimateWidth(true);
+    // Clicking again mid-close keeps it open.
+    if (collapsed || closing) {
+      expand();
+      return;
+    }
+    writeCollapsed(true);
+    if (prefersReducedMotion()) {
+      setCollapsed(true);
+      return;
+    }
+    setClosing(true);
+    closeTimerRef.current = setTimeout(() => {
+      setClosing(false);
+      setCollapsed(true);
+    }, SIDEBAR_CLOSE_MS);
+  };
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const filterBtnRef = useRef<HTMLButtonElement>(null);
@@ -144,8 +182,7 @@ export function ChatSidebar({
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         // The filter menu only exists in the expanded list.
-        writeCollapsed(false);
-        setCollapsed(false);
+        expand();
         setFilterOpen(true);
         setTimeout(() => {
           searchInputRef.current?.focus();
@@ -299,39 +336,53 @@ export function ChatSidebar({
     </button>
   );
 
-  // Same round edge toggle as the app's main sidebar (components/Sidebar.tsx).
-  // It sits outside the <aside> because the aside clips its overflow.
+  // Expanded only: ChatGPT-style sidebar icon in the header, next to search.
+  // The collapsed rail has the same icon at its top to expand again.
   const collapseToggle = (
     <button
       type="button"
       onClick={toggleCollapsed}
-      aria-label={collapsed ? 'Expand chat list' : 'Collapse chat list'}
-      aria-expanded={!collapsed}
-      title={collapsed ? 'Expand chat list' : 'Collapse chat list'}
-      className="absolute -right-3 top-6 z-10 flex h-6 w-6 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-xs transition-colors hover:bg-gray-50 hover:text-gray-900"
+      aria-label="Collapse chat list"
+      aria-expanded
+      title="Collapse chat list"
+      className={ICON_BTN_CLASS}
     >
-      {collapsed ? <ChevronsRight size={14} /> : <ChevronsLeft size={14} />}
+      <PanelLeft className="h-[18px] w-[18px]" aria-hidden="true" />
     </button>
   );
 
   if (collapsed) {
-    // Narrow rail: new chat and search stay one click away.
+    // Narrow rail (ChatGPT-style): the expand control is the rail's first
+    // icon rather than a floating edge button, so it never crowds the main
+    // app sidebar's toggle or the chat title. New chat and search follow.
     return (
       <div className="relative flex shrink-0">
-        {collapseToggle}
         <aside
-          className="w-14 shrink-0 flex flex-col items-center gap-1.5 bg-white border border-slate-200/90 rounded-2xl shadow-xs py-3 select-none"
+          className={`w-14 shrink-0 flex flex-col items-center gap-1.5 bg-slate-50 border-r border-slate-200/90 py-3 select-none ${
+            animateWidth ? 'animate-fade-in' : ''
+          }`}
           data-purpose="chat-sidebar"
           data-collapsed="true"
         >
           <button
             type="button"
+            onClick={toggleCollapsed}
+            aria-label="Expand chat list"
+            aria-expanded={false}
+            title="Expand chat list"
+            className={ICON_BTN_CLASS}
+          >
+            <PanelLeft className="h-[18px] w-[18px]" aria-hidden="true" />
+          </button>
+          {/* ChatGPT-style compose icon on a soft tile. */}
+          <button
+            type="button"
             onClick={onNewChat}
             aria-label="New chat"
             title="New chat"
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-600 text-white shadow-xs shadow-brand-500/20 transition-colors hover:bg-brand-700 active:bg-brand-800 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1"
+            className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-200/70 text-slate-700 transition-colors hover:bg-slate-200 hover:text-slate-900 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500"
           >
-            <Plus className="h-4 w-4 stroke-[2.2]" aria-hidden="true" />
+            <SquarePen className="h-[18px] w-[18px]" aria-hidden="true" />
           </button>
           {searchButton}
         </aside>
@@ -341,9 +392,14 @@ export function ChatSidebar({
 
   return (
     <div className="relative flex shrink-0">
-      {collapseToggle}
       <aside
-        className="w-64 shrink-0 flex flex-col bg-white border border-slate-200/90 rounded-2xl shadow-xs overflow-hidden select-none"
+        className={`w-64 shrink-0 flex flex-col bg-slate-50 border-r border-slate-200/90 overflow-hidden select-none ${
+          closing
+            ? 'chat-sidebar-collapse'
+            : animateWidth
+              ? 'chat-sidebar-expand'
+              : ''
+        }`}
         data-purpose="chat-sidebar"
       >
         {/* Primary Action: New Chat Button */}
@@ -354,17 +410,23 @@ export function ChatSidebar({
           <button
             type="button"
             onClick={onNewChat}
-            className="flex-1 flex items-center justify-center gap-2 px-3 py-2 bg-brand-600 hover:bg-brand-700 active:bg-brand-800 text-white rounded-xl font-medium text-sm transition-all duration-150 shadow-xs shadow-brand-500/20 group"
+            // Compose icon + label, left-aligned, on the brand-blue button.
+            className="flex h-9 min-w-0 flex-1 items-center gap-2.5 rounded-lg bg-brand-600 px-2.5 text-sm font-medium text-white shadow-xs shadow-brand-500/20 transition-colors hover:bg-brand-700 active:bg-brand-800 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1"
           >
-            <Plus className="w-4 h-4 transition-transform group-hover:rotate-90 duration-200 stroke-[2.2]" />
-            <span>New chat</span>
+            <SquarePen
+              className="h-[18px] w-[18px] shrink-0"
+              aria-hidden="true"
+            />
+            <span className="truncate">New chat</span>
           </button>
           {searchButton}
+          {collapseToggle}
         </div>
 
         {/* Scrollable Chat History Navigation */}
         <div
-          className="flex-1 overflow-y-auto px-2 py-1 space-y-3"
+          // Thin, unobtrusive scrollbar (no OS arrow buttons) like ChatGPT.
+          className="flex-1 overflow-y-auto px-2 py-1 space-y-3 [scrollbar-width:thin] [scrollbar-color:theme(colors.slate.300)_transparent]"
           data-purpose="chat-history-list"
         >
           {/* Pinned Section */}
@@ -414,7 +476,7 @@ export function ChatSidebar({
               {filterOpen && (
                 <div
                   ref={filterPopoverRef}
-                  className="absolute right-0 top-7 z-50 w-56 rounded-xl border border-slate-200 bg-white p-3 shadow-xl text-xs font-normal"
+                  className="absolute right-0 top-7 z-50 w-56 origin-top-right animate-popover-in rounded-xl border border-slate-200 bg-white p-3 shadow-xl text-xs font-normal"
                   onClick={(e) => e.stopPropagation()}
                 >
                   {/* Sort by */}
@@ -475,14 +537,41 @@ export function ChatSidebar({
 
               {/* Recents Grouped by Account or Flat */}
               {groupedHistory
-                ? groupedHistory.map((group) => (
-                    <div key={group.accountId} className="space-y-0.5">
-                      <div className="px-2.5 pt-2 pb-0.5 text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
-                        {group.accountName}
+                ? groupedHistory.map((group) => {
+                    const isGroupCollapsed = collapsedAccounts.has(
+                      group.accountId
+                    );
+                    return (
+                      <div key={group.accountId} className="space-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => toggleAccountGroup(group.accountId)}
+                          aria-expanded={!isGroupCollapsed}
+                          title={
+                            isGroupCollapsed
+                              ? `Show chats for ${group.accountName}`
+                              : `Hide chats for ${group.accountName}`
+                          }
+                          className="flex w-full items-center gap-1 rounded-md px-1.5 pt-2 pb-0.5 text-left text-[10px] font-semibold uppercase tracking-wider text-slate-400 transition-colors hover:text-slate-700 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500"
+                        >
+                          <ChevronDown
+                            className={`h-3 w-3 shrink-0 transition-transform duration-base ease-standard ${
+                              isGroupCollapsed ? '-rotate-90' : ''
+                            }`}
+                          />
+                          <span className="truncate">{group.accountName}</span>
+                          <span className="ml-auto shrink-0 font-medium normal-case tracking-normal text-slate-400">
+                            {group.sessions.length}
+                          </span>
+                        </button>
+                        {!isGroupCollapsed && (
+                          <div className="animate-collapse-in space-y-0.5">
+                            {group.sessions.map(renderSessionItem)}
+                          </div>
+                        )}
                       </div>
-                      {group.sessions.map(renderSessionItem)}
-                    </div>
-                  ))
+                    );
+                  })
                 : visibleHistory.map(renderSessionItem)}
 
               {hiddenCount > 0 && (

@@ -2,7 +2,7 @@ import { useAccount } from '~/prototype/msal';
 import { User } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-import { getAvatarColorClass, getInitials } from '~/utils/avatar';
+import { getInitials } from '~/utils/avatar';
 import { getProfilePhotoUrl } from '~/utils/graphPhoto';
 
 interface UserAvatarProps {
@@ -19,7 +19,7 @@ const SIZE_CLASSES = {
 
 /**
  * The signed-in user's picture: their Azure AD photo when one resolves,
- * otherwise their initials on a name-derived color, otherwise (no name at
+ * otherwise their initials on Philips blue, otherwise (no name at
  * all — e.g. local dev with SSO off) the plain user icon.
  */
 export function UserAvatar({
@@ -67,7 +67,7 @@ export function UserAvatar({
       <div
         role="img"
         aria-label={displayName ?? undefined}
-        className={`${sizeClass} ${getAvatarColorClass(displayName)} flex shrink-0 items-center justify-center rounded-full font-medium text-white ${className}`}
+        className={`${sizeClass} bg-brand-600 flex shrink-0 items-center justify-center rounded-full font-medium text-white ${className}`}
       >
         {initials}
       </div>

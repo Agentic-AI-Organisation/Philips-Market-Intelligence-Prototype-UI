@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 
 import type { ClientSummary, ResearchGroup } from '~/api/client';
 import type { ScheduleConfig, StatusFilter } from '~/api/scheduling';
+import { LoadingIndicator } from '~/components/LoadingIndicator';
 
 import { Cadence, DispatchBadge, ZonedTime } from './ScheduleBits';
 import { areaLabel } from './areaLabel';
@@ -77,17 +78,24 @@ export function ScheduleTable({
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-gray-100">
+        <tbody className="rise-in-stagger divide-y divide-gray-100">
           {isLoading
-            ? Array.from({ length: 5 }).map((_, i) => (
-                <tr key={i}>
-                  {Array.from({ length: 7 }).map((__, j) => (
-                    <td key={j} className="px-4 py-4 first:pl-5">
-                      <div className="h-4 w-full max-w-32 animate-pulse rounded bg-gray-100" />
-                    </td>
-                  ))}
-                </tr>
-              ))
+            ? [
+                <tr key="loading">
+                  <td colSpan={7} className="px-5 pt-4 pb-1">
+                    <LoadingIndicator label="Loading schedules…" />
+                  </td>
+                </tr>,
+                ...Array.from({ length: 5 }).map((_, i) => (
+                  <tr key={i}>
+                    {Array.from({ length: 7 }).map((__, j) => (
+                      <td key={j} className="px-4 py-4 first:pl-5">
+                        <div className="h-4 w-full max-w-32 animate-pulse rounded bg-gray-100" />
+                      </td>
+                    ))}
+                  </tr>
+                )),
+              ]
             : rows.map((row) => {
                 const account = accountsById.get(row.account_id);
                 const area = areasById.get(row.research_group_id);
@@ -197,7 +205,7 @@ function Switch({
       }`}
     >
       <span
-        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
           checked ? 'translate-x-6' : 'translate-x-1'
         }`}
       />
@@ -306,7 +314,7 @@ function RowMenu({
               width: 144,
               zIndex: 650,
             }}
-            className="overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
+            className="origin-top-right animate-popover-in overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
           >
             <button
               type="button"

@@ -1,6 +1,5 @@
 import type { ChatSource } from '~/api/client';
 import { ApiError } from '~/api/client';
-import type { ChatAttachment } from '~/api/documents';
 import { chatAxiosInstance, isAPIError } from '~/utils/apiClient';
 
 // ---------------------------------------------------------------------------
@@ -30,8 +29,6 @@ export interface ChatQueryPayload {
   query: string;
   chat_id?: string;
   data_sources?: string[];
-  /** Files attached to this message (from POST /chat-attachments). */
-  attachment_ids?: string[];
 }
 
 export interface ChatQueryResponse {
@@ -44,7 +41,7 @@ export interface ChatQueryResponse {
 export interface ChatHistoryMessage {
   role: 'user' | 'assistant';
   content: string;
-  metadata: { sources?: ChatSource[]; attachments?: ChatAttachment[] } | null;
+  metadata: { sources?: ChatSource[] } | null;
   created_at: string;
 }
 

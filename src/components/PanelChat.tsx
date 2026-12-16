@@ -21,6 +21,7 @@ import {
 } from 'react';
 import { useNavigate } from '~/prototype/router';
 
+import type { ChatQueryPayload } from '~/api/chat';
 import { type ChatSource, type ChatHistoryResponse } from '~/api/client';
 import { promptsApi } from '~/api/prompts';
 import { useChatStore } from '~/context/ChatStoreContext';
@@ -36,13 +37,13 @@ import { SavePromptDialog } from './PromptLibrary/SavePromptDialog';
 import { UserAvatar } from './UserAvatar';
 import { Toaster } from './admin/Toasts';
 import {
-  AttachButton,
-  DraftAttachmentList,
-  MessageAttachments,
-  PendingStatus,
-  useDraftAttachments,
-} from './chat/attachments';
-import { ChatSourceItem } from './chat/ChatSourceItem';
+  ChatLimitBanner,
+  ChatLimitDialog,
+  ChatUsageIndicator,
+} from './chat/ChatLimitNotices';
+import { CopyResponseButton } from './chat/CopyResponseButton';
+import { SourcesBox } from './chat/SourcesBox';
+import { useChatLimit } from './chat/useChatLimit';
 
 interface QuickPrompt {
   id: number;
@@ -50,6 +51,9 @@ interface QuickPrompt {
   name: string;
   prompt_text: string;
 }
+
+/** The greeting shown in an empty thread; it gets no Copy button. */
+const WELCOME_MESSAGE_ID = '1';
 
 function unescapeNewlines(text: string): string {
   return text.replace(/\\n/g, '\n');
@@ -61,14 +65,13 @@ export function PanelChat() {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
-      id: '1',
+      id: WELCOME_MESSAGE_ID,
       text: "Hello! I'm your AI research assistant. Ask me anything about the selected account.",
       isUser: false,
       timestamp: new Date(),
     },
   ]);
   const [inputValue, setInputValue] = useState('');
-  const attachments = useDraftAttachments(selectedAccountId);
   // Derived from the shared store, NOT local state: the instance that sent
   // a query may have unmounted (account switch), so a completion must clear
   // the dots on whichever instance is mounted now. Mutations to
@@ -88,6 +91,14 @@ export function PanelChat() {
   const isLoading =
     selectedAccountId !== null && pendingRequests.has(selectedAccountId);
 
+  // Per-chat message limit (src/utils/chatLimit.ts), shared with Chat
+  // Assistant: at the limit this chat stops taking messages.
+  const userMessageCount = messages.filter((m) => m.isUser).length;
+  const chatLimit = useChatLimit(
+    (selectedAccountId && chatIds.get(selectedAccountId)) || null,
+    userMessageCount
+  );
+
   // A completion that ran on an unmounted instance (send on A, switch away,
   // response lands while B is mounted) can only persist to the shared
   // cache — its setMessages is discarded. On every store notification, fold
@@ -103,9 +114,6 @@ export function PanelChat() {
     });
   }, [tick, selectedAccountId, messageCache]);
   const [isHistoryLoading, setIsHistoryLoading] = useState(false);
-  const [expandedSources, setExpandedSources] = useState<Set<string>>(
-    new Set()
-  );
   const [showPrompts, setShowPrompts] = useState(true);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [saveText, setSaveText] = useState<string | null>(null);
@@ -172,16 +180,14 @@ export function PanelChat() {
     // Unsent drafts belong to the account they were typed on — never carry
     // one into another account's box (wrong-account sends).
     setInputValue('');
-    attachments.clear();
     setMessages([
       {
-        id: '1',
+        id: WELCOME_MESSAGE_ID,
         text: "Hello! I'm your AI research assistant. Ask me anything about the selected account.",
         isUser: false,
         timestamp: new Date(),
       },
     ]);
-    setExpandedSources(new Set());
     setShowPrompts(false);
     if (!chatIds.has(selectedAccountId)) {
       chatIds.set(selectedAccountId, crypto.randomUUID());
@@ -230,10 +236,6 @@ export function PanelChat() {
                 msg.role === 'assistant'
                   ? (msg.metadata?.sources as ChatSource[])
                   : undefined,
-              attachments:
-                msg.role === 'user'
-                  ? (msg.metadata?.attachments as ChatMessage['attachments'])
-                  : undefined,
             })
           );
 
@@ -254,7 +256,7 @@ export function PanelChat() {
           } else {
             setMessages([
               {
-                id: '1',
+                id: WELCOME_MESSAGE_ID,
                 text: "Hello! I'm your AI research assistant. Ask me anything about the selected account.",
                 isUser: false,
                 timestamp: new Date(),
@@ -314,44 +316,35 @@ export function PanelChat() {
     }
   }, [isOpen]);
 
-  const toggleSourceExpansion = (messageId: string) => {
-    setExpandedSources((prev) => {
-      const next = new Set(prev);
-      if (next.has(messageId)) {
-        next.delete(messageId);
-      } else {
-        next.add(messageId);
-      }
-      return next;
-    });
-  };
-
   const handleSend = async (text: string) => {
     if (
       !text.trim() ||
       !selectedAccountId ||
       isLoading ||
       pendingRequests.has(selectedAccountId) ||
-      isHistoryLoading ||
-      attachments.uploading
+      isHistoryLoading
     ) {
       return;
     }
-    const sentAttachments = attachments.ready;
 
     const requestAccountId = selectedAccountId;
     const requestSessionId =
       sessionIds.get(requestAccountId) ?? generateSessionId();
     const requestChatId = chatIds.get(requestAccountId) ?? crypto.randomUUID();
 
+    // Every message counts toward this chat's limit. At the limit nothing
+    // is sent, the draft stays, and the new-chat options open.
+    if (!chatLimit.trySend(requestChatId, userMessageCount)) {
+      chatLimit.showNewChatOptions();
+      return;
+    }
+
     const userMessage: ChatMessage = {
       id: Date.now().toString(),
       text: text.trim(),
       isUser: true,
       timestamp: new Date(),
-      attachments: sentAttachments.length ? sentAttachments : undefined,
     };
-    attachments.clear();
 
     setMessages((prev) => {
       const filtered = prev.filter((m) => !m.action);
@@ -371,16 +364,14 @@ export function PanelChat() {
     pendingMessages.set(requestAccountId, [...pending, userMessage]);
 
     try {
-      const response = await chatAxiosInstance.post('/query', {
+      const payload: ChatQueryPayload = {
         account_id: requestAccountId || '',
         query: text.trim(),
         user_id: getUserId(),
         session_id: requestSessionId,
         chat_id: requestChatId,
-        attachment_ids: sentAttachments.length
-          ? sentAttachments.map((a) => a.attachment_id)
-          : undefined,
-      });
+      };
+      const response = await chatAxiosInstance.post('/query', payload);
 
       const data = response.data;
 
@@ -445,13 +436,15 @@ export function PanelChat() {
     }
   };
 
+  // This chat is full: no more messages until the user starts a new chat.
+  const blockedByLimit = chatLimit.reached;
+
   const canSend =
     Boolean(inputValue.trim()) &&
     Boolean(selectedAccountId) &&
     !isLoading &&
     !isHistoryLoading &&
-    !attachments.uploading;
-  const lastUser = [...messages].reverse().find((m) => m.isUser);
+    !blockedByLimit;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -466,7 +459,8 @@ export function PanelChat() {
    * "New chat" (header refresh icon). Same model as the full-page Chat
    * Assistant's New chat: a fresh client-generated chat_id that the server
    * creates on the first /query. The previous conversation is left intact —
-   * nothing is archived — and stays available in Chat Assistant.
+   * nothing is archived — and stays available in Chat Assistant. The new
+   * chat starts blank: nothing from the previous one is carried over.
    */
   const startNewChat = () => {
     if (!selectedAccountId || isLoading || isHistoryLoading) {
@@ -482,16 +476,14 @@ export function PanelChat() {
     notify();
 
     setInputValue('');
-    attachments.clear();
     setMessages([
       {
-        id: '1',
+        id: WELCOME_MESSAGE_ID,
         text: "Hello! I'm your AI research assistant. Ask me anything about the selected account.",
         isUser: false,
         timestamp: new Date(),
       },
     ]);
-    setExpandedSources(new Set());
     setShowPrompts(true);
   };
 
@@ -534,6 +526,21 @@ export function PanelChat() {
         <MessageSquare className="h-6 w-6" />
       </button>
 
+      {/* Click-outside dismiss layer. Without it an outside click falls
+          through to whatever is underneath (e.g. "Back to Accounts" or a
+          sidebar link) and navigates away. This transparent layer sits
+          between the page and the panel (z-50), so the first outside click
+          only closes the panel. Prompt Library / Save Prompt dialogs stack
+          above it, so clicks inside them don't close the panel. */}
+      {isOpen && (
+        <div
+          data-testid="panel-chat-backdrop"
+          aria-hidden="true"
+          className="fixed inset-0 z-[45]"
+          onClick={() => setIsOpen(false)}
+        />
+      )}
+
       {/* Chat Panel */}
       <div
         className={`fixed bottom-0 right-0 z-50 flex flex-col rounded-t-2xl border border-gray-200 bg-white shadow-2xl transition-all duration-300 ${
@@ -555,8 +562,9 @@ export function PanelChat() {
             </div>
           </div>
           <div className="flex items-center gap-1">
+            <ChatUsageIndicator limit={chatLimit} />
             <button
-              onClick={startNewChat}
+              onClick={() => startNewChat()}
               disabled={!hasConversation || isLoading || isHistoryLoading}
               className="rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
               title="New chat"
@@ -587,11 +595,6 @@ export function PanelChat() {
           {/* Messages */}
           <div className="space-y-4 p-4">
             {messages.map((message) => {
-              const isSourceExpanded = expandedSources.has(message.id);
-              const sourcesToShow = isSourceExpanded
-                ? message.sources
-                : message.sources?.slice(0, 3);
-              const hasMore = (message.sources?.length ?? 0) > 3;
               const hasSources =
                 !message.isUser &&
                 message.sources &&
@@ -619,30 +622,42 @@ export function PanelChat() {
                         <Bookmark className="h-4 w-4" />
                       </button>
                     )}
-                    <div className={`flex max-w-[80%] flex-col ${message.isUser ? 'items-end' : 'items-start'}`}>
-                    {message.attachments && message.attachments.length > 0 && (
-                      <MessageAttachments attachments={message.attachments} />
-                    )}
-                    <div
-                      className={`rounded-2xl px-4 py-3 ${
-                        message.isUser
-                          ? 'rounded-br-md bg-gradient-to-br from-brand-500 to-brand-600 text-white shadow-xs'
-                          : message.error
-                            ? 'rounded-bl-md border border-red-200 bg-red-50 text-red-700'
-                            : 'rounded-bl-md border border-gray-100 bg-white text-gray-900 shadow-xs'
-                      }`}
-                    >
-                      {message.isUser ? (
-                        <p className="text-sm leading-relaxed">
-                          {message.text}
-                        </p>
-                      ) : (
-                        <ChatMarkdown
-                          content={message.text}
-                          sources={message.sources}
-                        />
+                    {/* Answer and its Sources share one column (as in Chat
+                        Assistant), so the Sources box is never wider than
+                        the response and both edges line up. */}
+                    <div className="flex min-w-0 max-w-[80%] flex-col gap-2">
+                      <div
+                        className={`min-w-0 rounded-2xl px-4 py-3 ${
+                          message.isUser
+                            ? 'rounded-br-md bg-gradient-to-br from-brand-500 to-brand-600 text-white shadow-xs'
+                            : message.error
+                              ? 'rounded-bl-md border border-red-200 bg-red-50 text-red-700'
+                              : 'rounded-bl-md border border-gray-100 bg-white text-gray-900 shadow-xs'
+                        }`}
+                      >
+                        {message.isUser ? (
+                          <p className="text-sm leading-relaxed">
+                            {message.text}
+                          </p>
+                        ) : (
+                          <ChatMarkdown
+                            content={message.text}
+                            sources={message.sources}
+                          />
+                        )}
+                      </div>
+                      {hasSources && message.sources && (
+                        <SourcesBox sources={message.sources} />
                       )}
-                    </div>
+                      {/* Copy sits last, under Sources, so it ends the reply. */}
+                      {!message.isUser &&
+                        !message.error &&
+                        message.id !== WELCOME_MESSAGE_ID &&
+                        message.text.trim() && (
+                          <div className="flex">
+                            <CopyResponseButton text={message.text} />
+                          </div>
+                        )}
                     </div>
 
                     {message.isUser && <UserAvatar className="ml-2" />}
@@ -651,55 +666,11 @@ export function PanelChat() {
                   {message.action && (
                     <div className="ml-10 mt-1">
                       <button
-                        onClick={startNewChat}
+                        onClick={() => startNewChat()}
                         className="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition-colors hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         Start new chat
                       </button>
-                    </div>
-                  )}
-
-                  {hasSources && (
-                    <div className="ml-10">
-                      <div className="rounded-xl border border-gray-200 bg-gray-50">
-                        <div className="p-3">
-                          <div className="mb-2 flex items-center justify-between">
-                            <p className="text-xs font-medium text-gray-500">
-                              Sources
-                              <span className="ml-1.5 rounded-full bg-gray-200 px-1.5 py-0.5 text-[10px]">
-                                {message.sources?.length}
-                              </span>
-                            </p>
-                            {hasMore && (
-                              <button
-                                onClick={() =>
-                                  toggleSourceExpansion(message.id)
-                                }
-                                className="text-[10px] font-medium text-brand-600 transition-colors hover:text-brand-700"
-                              >
-                                {isSourceExpanded
-                                  ? 'Show less'
-                                  : `Show all ${message.sources?.length}`}
-                              </button>
-                            )}
-                          </div>
-                          <div className="space-y-1.5">
-                            {sourcesToShow?.map((source) => (
-                              <ChatSourceItem
-                                key={source.index}
-                                source={source}
-                              />
-                            ))}
-                          </div>
-                        </div>
-                        {!isSourceExpanded && hasMore && (
-                          <div className="border-t border-gray-100 bg-gray-100/50 px-3 py-2">
-                            <p className="text-center text-[10px] text-gray-400">
-                              +{(message.sources?.length ?? 0) - 3} more sources
-                            </p>
-                          </div>
-                        )}
-                      </div>
                     </div>
                   )}
                 </Fragment>
@@ -727,16 +698,12 @@ export function PanelChat() {
                 <div className="mr-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-100">
                   <Bot className="h-5 w-5 text-brand-600" />
                 </div>
-                <div className="flex items-center gap-2 rounded-2xl rounded-bl-md border border-gray-200 bg-white px-4 py-3">
+                <div className="rounded-2xl rounded-bl-md border border-gray-200 bg-white px-4 py-3">
                   <div className="flex gap-1">
                     <div className="h-2 w-2 animate-bounce rounded-full bg-gray-400 [animation-delay:-0.3s]" />
                     <div className="h-2 w-2 animate-bounce rounded-full bg-gray-400 [animation-delay:-0.15s]" />
                     <div className="h-2 w-2 animate-bounce rounded-full bg-gray-400" />
                   </div>
-                  <PendingStatus
-                    key={lastUser?.id}
-                    fileNames={(lastUser?.attachments ?? []).map((a) => a.file_name)}
-                  />
                 </div>
               </div>
             )}
@@ -786,23 +753,15 @@ export function PanelChat() {
 
         {/* Input Area */}
         <div className="border-t border-gray-100 bg-gray-50 p-4">
-          <div
-            className="rounded-2xl border border-gray-200 bg-white p-2 shadow-xs transition-all focus-within:border-brand-400 focus-within:shadow-md focus-within:ring-2 focus-within:ring-brand-100"
-            onDragOver={(e) => {
-              if (!selectedAccountId || !e.dataTransfer.types.includes('Files')) return;
-              e.preventDefault();
-            }}
-            onDrop={(e) => {
-              if (!selectedAccountId) return;
-              e.preventDefault();
-              if (e.dataTransfer.files.length) attachments.add(e.dataTransfer.files);
-            }}
-          >
-          <DraftAttachmentList draft={attachments} compact />
-          <div className="flex items-end gap-2">
+          {/* "Running low", or — once this chat is full — the limit
+              message with a way to start a new chat. */}
+          <ChatLimitBanner limit={chatLimit} className="mb-3" />
+          <div className="flex items-end gap-2 rounded-2xl border border-gray-200 bg-white p-2 shadow-xs transition-all focus-within:border-brand-400 focus-within:shadow-md focus-within:ring-2 focus-within:ring-brand-100">
+            {/* A full chat takes no more messages, so no saved prompts either. */}
             <button
               onClick={() => setLibraryOpen(true)}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600 transition-all hover:bg-brand-100 hover:shadow-xs"
+              disabled={blockedByLimit}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600 transition-all hover:bg-brand-100 hover:shadow-xs disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-brand-50 disabled:hover:shadow-none"
               title="Prompt library"
               aria-label="Open prompt library"
             >
@@ -814,12 +773,13 @@ export function PanelChat() {
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={
-                attachments.items.length
-                  ? 'Ask about the attached file...'
+                blockedByLimit
+                  ? 'This chat is full. Start a new chat to continue.'
                   : 'Ask about this account...'
               }
+              disabled={blockedByLimit}
               rows={1}
-              className="min-h-[44px] flex-1 resize-none rounded-xl px-4 py-2.5 text-sm placeholder:text-gray-400 focus:outline-hidden"
+              className="min-h-[44px] flex-1 resize-none rounded-xl px-4 py-2.5 text-sm placeholder:text-gray-400 focus:outline-hidden disabled:cursor-not-allowed disabled:bg-transparent"
               style={{
                 height: 'auto',
                 minHeight: '44px',
@@ -830,11 +790,6 @@ export function PanelChat() {
                 target.style.height = 'auto';
                 target.style.height = Math.min(target.scrollHeight, 100) + 'px';
               }}
-            />
-            <AttachButton
-              onPick={attachments.add}
-              disabled={!selectedAccountId}
-              className="h-10 w-9"
             />
             <button
               onClick={() => handleSend(inputValue)}
@@ -851,7 +806,6 @@ export function PanelChat() {
                 <Send className="h-5 w-5" />
               )}
             </button>
-          </div>
           </div>
           <p className="mt-2 text-center text-[10px] text-gray-400">
             AI can make mistakes. Verify important information.
@@ -871,6 +825,7 @@ export function PanelChat() {
       {saveText !== null && (
         <SavePromptDialog text={saveText} onClose={() => setSaveText(null)} />
       )}
+      <ChatLimitDialog limit={chatLimit} onStartNewChat={startNewChat} />
       <Toaster />
     </>
   );

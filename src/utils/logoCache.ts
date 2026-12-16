@@ -8,4 +8,3 @@ export function clearLogoCache(): void {
   failedLogos.clear();
   pendingFetches.clear();
 }
-

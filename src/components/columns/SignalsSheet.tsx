@@ -2,10 +2,7 @@ import { useState } from 'react';
 
 import { ApiError } from '~/api/client';
 import { personalSignalsApi, type PersonalSignal } from '~/api/personalSignals';
-import {
-  PERSONAL_SIGNAL_TITLE_MAX,
-  findTitleConflict,
-} from '~/api/personalSignalsMapping';
+import { PERSONAL_SIGNAL_TITLE_MAX } from '~/api/personalSignalsMapping';
 import { buildStandardSignalUpdate } from '~/api/standardSignalsMapping';
 import { Sheet } from '~/components/admin/Sheet';
 import { toast } from '~/components/admin/toast';
@@ -28,8 +25,6 @@ interface Props {
   onTabChange: (tab: SignalsTab) => void;
   /** Custom tab: null = create a new column. */
   editing: PersonalSignal | null;
-  /** Every column title the user already has (standard + personal, shown or hidden). */
-  existingTitles: Iterable<string>;
   onClose: () => void;
   /** Called after a custom column is saved — refetch the table. */
   onSaved: () => void;
@@ -47,7 +42,6 @@ export function SignalsSheet({
   tab,
   onTabChange,
   editing,
-  existingTitles,
   onClose,
   onSaved,
   standard,
@@ -64,7 +58,6 @@ export function SignalsSheet({
     <PersonalSignalForm
       key={editing?.id ?? 'new'}
       editing={editing}
-      existingTitles={[...existingTitles]}
       onCancel={onClose}
       onSaved={() => {
         onSaved();
@@ -123,12 +116,10 @@ export function SignalsSheet({
 
 function PersonalSignalForm({
   editing,
-  existingTitles,
   onCancel,
   onSaved,
 }: {
   editing: PersonalSignal | null;
-  existingTitles: string[];
   onCancel: () => void;
   onSaved: () => void;
 }) {
@@ -140,18 +131,15 @@ function PersonalSignalForm({
 
   const titleMissing = !title.trim();
   const promptMissing = !prompt.trim();
-  const conflict = findTitleConflict(
-    title,
-    existingTitles,
-    editing?.signal_title
-  );
   const promptChanged =
     editing !== null && prompt.trim() !== editing.signal_prompt;
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     setShowErrors(true);
-    if (titleMissing || promptMissing || conflict) return;
+    // Duplicate titles/prompts are checked by the backend (409); its
+    // error_desc is shown in the alert below.
+    if (titleMissing || promptMissing) return;
     setSubmitting(true);
     setServerError(null);
     const label = title.trim();
@@ -185,6 +173,15 @@ function PersonalSignalForm({
         );
       } else if (err instanceof ApiError && err.status === 0) {
         setServerError("Couldn't reach the server. Try again.");
+      } else if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        (!err.message || /status code \d+/.test(err.message))
+      ) {
+        // Duplicate title or prompt, and the backend gave no reason.
+        setServerError(
+          'A column with this title or prompt already exists. Use a different title or prompt.'
+        );
       } else {
         setServerError(
           err instanceof Error && err.message
@@ -197,7 +194,7 @@ function PersonalSignalForm({
     }
   }
 
-  const titleInvalid = showErrors && (titleMissing || conflict !== null);
+  const titleInvalid = showErrors && titleMissing;
 
   return (
     <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
@@ -229,12 +226,6 @@ function PersonalSignalForm({
         </p>
         {showErrors && titleMissing && (
           <p className="text-xs text-red-600">Give the column a title.</p>
-        )}
-        {showErrors && conflict && (
-          <p className="text-xs text-red-600">
-            You already have a column named “{conflict}”. Choose a different
-            title.
-          </p>
         )}
       </div>
 

@@ -12,6 +12,11 @@ export interface AccountSignal {
   updated_at: string;
   owner_user_id?: string | number | null;
   is_standard?: boolean;
+  /**
+   * Citation url -> source category (e.g. "External research: News
+   * Mentions"); empty/absent for older rows.
+   */
+  citation_sources?: Record<string, string> | null;
   column_order?: number | null;
 }
 
@@ -232,14 +237,14 @@ async function req<T>(path: string): Promise<T> {
 }
 
 export const signalColumnsApi = {
-  // GET /signal-columns — standard + personal signals for the given accounts
+  // GET /personal-signals — standard + personal signals for the given accounts
   // (one ?account_id= per id). Cells group client-side.
   list: (accountIds?: string[]) => {
     const qs = (accountIds ?? [])
       .map((id) => `account_id=${encodeURIComponent(id)}`)
       .join('&');
     return req<AccountSignal[]>(
-      qs ? `/signal-columns?${qs}` : '/signal-columns'
+      qs ? `/personal-signals?${qs}` : '/personal-signals'
     );
   },
 };

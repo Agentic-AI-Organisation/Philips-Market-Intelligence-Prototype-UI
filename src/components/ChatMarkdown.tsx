@@ -63,13 +63,53 @@ function stripEmoji(text: string): string {
     .trim();
 }
 
+import { Link } from "~/prototype/router";
+
 import { type ChatSource } from "~/api/client";
+import { noteSourceHref, sourcesForToken, sourceUrl } from "~/utils/chatSources";
+
+import { SourceChip } from "./chat/SourceChip";
+
+const CITE_BADGE_CLASS =
+  "inline-flex h-4 min-w-4 items-center justify-center rounded bg-brand-100 px-1 text-[10px] font-bold text-brand-700 no-underline";
+const CITE_LINK_CLASS = `chat-cite ${CITE_BADGE_CLASS} transition-colors hover:bg-brand-200 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500`;
+
+/**
+ * [n] citation badge. Links like the Sources list (ChatSourceItem): a note
+ * opens in the app, other sources with a url open in a new tab; a source
+ * without a link stays a plain badge.
+ */
+function CitationBadge({ index, sources }: { index: number; sources?: ChatSource[] }) {
+  const source = sources?.find((s) => s.index === index);
+  const title = source?.title || `Source ${index}`;
+  const noteHref = source ? noteSourceHref(source) : null;
+  const url = source && !noteHref ? sourceUrl(source) : null;
+  return (
+    <sup>
+      {noteHref ? (
+        <Link to={noteHref} className={CITE_LINK_CLASS} title={title}>
+          {index}
+        </Link>
+      ) : url ? (
+        <a href={url} target="_blank" rel="noopener noreferrer" className={CITE_LINK_CLASS} title={title}>
+          {index}
+        </a>
+      ) : (
+        <span className={CITE_BADGE_CLASS} title={title}>
+          {index}
+        </span>
+      )}
+    </sup>
+  );
+}
 
 function parseInline(text: string, sources?: ChatSource[]): React.ReactNode[] {
   const tokens: React.ReactNode[] = [];
   const lines = text.split("\n");
   const pattern =
-    /(\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*|__(.+?)__|_(.+?)_|`([^`]+)`|\[(\d+)\]|\[([^\]]+)\]\(([^)]+)\))/g;
+    // Last alternative: a paragraph's source token, [[src:1,4,7]]
+    // (citation_style "paragraph") — one chip, numbers never shown.
+    /(\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*|__(.+?)__|_(.+?)_|`([^`]+)`|\[(\d+)\]|\[([^\]]+)\]\(([^)]+)\)|\[\[src:(\d+(?:,\d+)*)\]\])/g;
 
   lines.forEach((line, lineIndex) => {
     if (lineIndex > 0) {
@@ -116,20 +156,18 @@ function parseInline(text: string, sources?: ChatSource[]): React.ReactNode[] {
         );
       } else if (match[7]) {
         tokens.push(
-          <code key={`c${lineIndex}-${match.index}`} className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs text-pink-600">
+          <code key={`c${lineIndex}-${match.index}`} className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs text-brand-800">
             {match[7]}
           </code>,
         );
       } else if (match[8]) {
         const citationIndex = parseInt(match[8], 10);
         tokens.push(
-          <sup
-            key={`ref${lineIndex}-${match.index}`}
-            className="inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded bg-brand-100 text-[10px] font-bold text-brand-700 transition-colors hover:bg-brand-50"
-            title={sources?.find((s) => s.index === citationIndex)?.title || `Source ${citationIndex}`}
-          >
-            {citationIndex}
-          </sup>,
+          <CitationBadge key={`ref${lineIndex}-${match.index}`} index={citationIndex} sources={sources} />,
+        );
+      } else if (match[11]) {
+        tokens.push(
+          <SourceChip key={`src${lineIndex}-${match.index}`} sources={sourcesForToken(match[11], sources)} />,
         );
       } else if (match[9] && match[10]) {
         tokens.push(

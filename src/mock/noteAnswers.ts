@@ -6,10 +6,9 @@
  */
 
 import type { ChatSource } from '~/api/client';
-import { displayTitle, plainText } from '~/api/notes';
 
 import { profileFor } from './data/accounts';
-import { myNotesFor, type StoredNote } from './data/notes';
+import { displayTitle, myNotesFor, plainText, type StoredNote } from './data/notes';
 import { isSummaryQuestion, leadSentences, rankSentences, terms } from './docSearch';
 
 export interface Answer {
@@ -30,8 +29,10 @@ function noteSource(note: StoredNote, index: number): ChatSource {
     research_group: 'Notes',
     sub_requirement: '',
     recency: '',
+    source_type: 'notes',
     note_id: note.id,
     account_id: note.account_id,
+    edited_at: note.updated_at,
   };
 }
 

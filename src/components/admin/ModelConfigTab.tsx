@@ -9,6 +9,7 @@ import {
   type ModelName,
   type ResearchAreaModelConfig,
 } from '~/api/scheduling';
+import { LoadingIndicator } from '~/components/LoadingIndicator';
 import { accessDeniedMessage, isAccessDenied } from '~/utils/adminRole';
 import { formatRelative, formatUtc } from '~/utils/scheduleTime';
 
@@ -93,17 +94,24 @@ export function ModelConfigTab() {
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-100">
+              <tbody className="rise-in-stagger divide-y divide-gray-100">
                 {isLoading
-                  ? Array.from({ length: 4 }).map((_, i) => (
-                      <tr key={i}>
-                        {Array.from({ length: 5 }).map((__, j) => (
-                          <td key={j} className="px-4 py-4 first:pl-5">
-                            <div className="h-4 w-full max-w-32 animate-pulse rounded bg-gray-100" />
-                          </td>
-                        ))}
-                      </tr>
-                    ))
+                  ? [
+                      <tr key="loading">
+                        <td colSpan={5} className="px-5 pt-4 pb-1">
+                          <LoadingIndicator label="Loading model configuration…" />
+                        </td>
+                      </tr>,
+                      ...Array.from({ length: 4 }).map((_, i) => (
+                        <tr key={i}>
+                          {Array.from({ length: 5 }).map((__, j) => (
+                            <td key={j} className="px-4 py-4 first:pl-5">
+                              <div className="h-4 w-full max-w-32 animate-pulse rounded bg-gray-100" />
+                            </td>
+                          ))}
+                        </tr>
+                      )),
+                    ]
                   : areas.map((row) => (
                       <ModelConfigRow
                         key={row.research_group_id}

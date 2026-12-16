@@ -1,4 +1,5 @@
 import { Building2, Lock } from 'lucide-react';
+import type { ReactNode } from 'react';
 
 import { SearchableSelect } from '~/components/admin/SearchableSelect';
 
@@ -10,6 +11,8 @@ interface ConversationHeaderProps {
   /** True once the chat has begun — the account is then locked to the chat. */
   locked: boolean;
   onSelectAccount: (accountId: string) => void;
+  /** Shown before the account selector (e.g. the chat usage badge). */
+  extra?: ReactNode;
 }
 
 /**
@@ -24,12 +27,13 @@ export function ConversationHeader({
   accountOptions,
   locked,
   onSelectAccount,
+  extra,
 }: ConversationHeaderProps) {
   const label = accountName ?? accountId ?? 'Select account';
 
   return (
     <header
-      className="h-16 px-6 border-b border-slate-100 flex items-center justify-between shrink-0 bg-white"
+      className="h-12 px-6 border-b border-slate-100 flex items-center justify-between shrink-0 bg-white"
       data-purpose="workspace-header"
     >
       {/* Breadcrumb / Active Session */}
@@ -47,7 +51,7 @@ export function ConversationHeader({
         className="flex items-center gap-2.5 shrink-0"
         data-purpose="account-selector-wrapper"
       >
-        
+        {extra}
         {locked ? (
           <span
             id="account-selector"

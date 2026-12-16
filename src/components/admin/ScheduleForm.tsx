@@ -20,6 +20,7 @@ import {
   formatUtc,
   ordinal,
   shortDay,
+  timezoneOptions,
   sortDays,
   zoneAbbreviation,
 } from '~/utils/scheduleTime';
@@ -394,11 +395,7 @@ function ScheduleForm({
       draft.research_group_id
   );
 
-  const tzOptions = SCHEDULING_TIMEZONES.map((z) => ({
-    value: z,
-    label: z,
-    keywords: [z.replaceAll('_', ' ')],
-  }));
+  const tzOptions = timezoneOptions(SCHEDULING_TIMEZONES);
 
   return (
     <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-6">

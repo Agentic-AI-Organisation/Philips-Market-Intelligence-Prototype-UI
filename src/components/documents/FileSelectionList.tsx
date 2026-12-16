@@ -1,182 +1,233 @@
-import { AlertCircle, Check, CheckCircle2, Loader2, Plus } from 'lucide-react';
+import { CheckCircle2, Loader2, Plus } from 'lucide-react';
+import type { ReactNode } from 'react';
 
-import type { Candidate } from './batchFiles';
+import { formatBytes, type UploadRules } from '~/api/documents';
+
 import { FileBadge } from './FileBadge';
-import { MAX_BATCH_BYTES, MAX_BATCH_FILES, formatBytes } from './fileKinds';
+import {
+  fitsLimits,
+  isTickable,
+  selectionTotals,
+  type BatchFile,
+} from './batchFiles';
 
-/** failed = upload failed, can retry; blocked = couldn't be read from the zip, can't retry. */
-export type RowStatus = 'idle' | 'uploading' | 'done' | 'failed' | 'blocked';
-
-export interface BatchRow {
-  candidate: Candidate;
-  name: string;
-  status: RowStatus;
-  error: string | null;
-}
-
-const NAME_MAX = 120;
-
-/**
- * The files picked for upload (several files and/or the contents of zips):
- * usable ones can be ticked and renamed, the rest are greyed out with the
- * reason. Shows progress per file while uploading.
- */
-export function FileSelectionList({
-  rows,
-  selected,
-  busy,
-  onToggle,
-  onSelectAll,
-  onClearSelection,
-  onRename,
-  onAddMore,
-}: {
-  rows: BatchRow[];
-  selected: Set<string>;
+interface FileSelectionListProps {
+  files: BatchFile[];
+  rules: UploadRules;
+  /** Uploading: everything is read-only. */
   busy: boolean;
-  onToggle: (id: string) => void;
+  onChange: (id: string, patch: Partial<BatchFile>) => void;
   onSelectAll: () => void;
   onClearSelection: () => void;
-  onRename: (id: string, name: string) => void;
-  onAddMore: () => void;
-}) {
-  const picked = rows.filter((r) => selected.has(r.candidate.id));
-  const pickedBytes = picked.reduce((sum, r) => sum + r.candidate.size, 0);
-  const uploaded = rows.filter((r) => r.status === 'done').length;
-  const usable = rows.filter(
-    (r) => !r.candidate.problem && (r.status === 'idle' || r.status === 'failed' || r.status === 'uploading')
-  );
-  const skipped = rows.length - usable.length - uploaded;
-  const atFileLimit = picked.length >= MAX_BATCH_FILES;
-  const anyDone = uploaded > 0;
+  onAddFiles: () => void;
+  /** Files dropped onto the list. */
+  onDropFiles: (files: FileList) => void;
+}
+
+/**
+ * The files of a multi-file or zip upload. Usable files can be ticked and
+ * renamed within the batch limits; the rest stay listed, greyed out, with
+ * the reason.
+ */
+export function FileSelectionList({
+  files,
+  rules,
+  busy,
+  onChange,
+  onSelectAll,
+  onClearSelection,
+  onAddFiles,
+  onDropFiles,
+}: FileSelectionListProps) {
+  const { count, bytes } = selectionTotals(files);
+  const limitText = `You can upload up to ${rules.batch_max_files} files and ${formatBytes(rules.batch_max_bytes)} at a time. Untick a file to choose this one.`;
 
   return (
-    <div className="overflow-hidden rounded-xl border border-gray-200">
-      <div className="flex items-center justify-between gap-3 border-b border-gray-200 bg-gray-50/70 px-3 py-2">
-        <p className="text-xs text-gray-600">
+    <div
+      className="overflow-hidden rounded-xl border border-gray-200"
+      onDragOver={(e) => {
+        if (!busy) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (!busy) onDropFiles(e.dataTransfer.files);
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-gray-100 bg-gray-50/70 px-3 py-2">
+        <span className="text-xs text-gray-600" aria-live="polite">
           <span className="font-medium text-gray-900">
-            {picked.length} of {usable.length} selected
+            {count} of {rules.batch_max_files}
           </span>{' '}
-          · {formatBytes(pickedBytes)}
-          {uploaded > 0 && <span className="text-emerald-700"> · {uploaded} uploaded</span>}
-          {skipped > 0 && <span className="text-gray-500"> · {skipped} can't be uploaded</span>}
-        </p>
-        {!busy && !anyDone && (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={picked.length > 0 ? onClearSelection : onSelectAll}
-              className="rounded-md px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50"
-            >
-              {picked.length > 0 ? 'Clear selection' : 'Select all'}
-            </button>
-            <button
-              type="button"
-              onClick={onAddMore}
-              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50"
-            >
-              <Plus size={13} />
-              Add files
-            </button>
-          </div>
-        )}
+          selected · {formatBytes(bytes)}
+        </span>
+        <div className="ml-auto flex items-center gap-1">
+          <HeaderButton onClick={onSelectAll} disabled={busy}>
+            Select all
+          </HeaderButton>
+          <HeaderButton onClick={onClearSelection} disabled={busy || !count}>
+            Clear selection
+          </HeaderButton>
+          <HeaderButton onClick={onAddFiles} disabled={busy}>
+            <Plus size={13} aria-hidden="true" />
+            Add files
+          </HeaderButton>
+        </div>
       </div>
 
-      <ul className="max-h-[22rem] divide-y divide-gray-100 overflow-y-auto">
-        {rows.map((row) => {
-          const { candidate } = row;
-          const isPicked = selected.has(candidate.id);
-          const wouldExceed =
-            !isPicked && (atFileLimit || pickedBytes + candidate.size > MAX_BATCH_BYTES);
-          const locked =
-            Boolean(candidate.problem) || row.status === 'done' || row.status === 'blocked' || busy;
-          const disabled = locked || wouldExceed;
-          const limitHint = atFileLimit
-            ? `Up to ${MAX_BATCH_FILES} files per upload`
-            : `Up to ${formatBytes(MAX_BATCH_BYTES)} per upload`;
-
-          return (
-            <li
-              key={candidate.id}
-              className={`flex items-center gap-3 px-3 py-2.5 ${
-                candidate.problem ? 'bg-gray-50/60' : ''
-              }`}
-            >
-              <button
-                type="button"
-                role="checkbox"
-                aria-checked={isPicked}
-                aria-label={`Upload ${candidate.fileName}`}
-                disabled={disabled}
-                title={!locked && wouldExceed ? limitHint : undefined}
-                onClick={() => onToggle(candidate.id)}
-                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                  isPicked
-                    ? 'border-brand-600 bg-brand-600 text-white'
-                    : disabled
-                      ? 'cursor-not-allowed border-gray-200 bg-gray-100'
-                      : 'border-gray-300 bg-white hover:border-brand-500'
-                } ${isPicked && locked ? 'opacity-60' : ''}`}
-              >
-                {isPicked && <Check size={12} strokeWidth={3} />}
-              </button>
-
-              <span className={candidate.problem ? 'opacity-50' : ''}>
-                <FileBadge fileName={candidate.fileName} size="sm" />
-              </span>
-
-              <div className="min-w-0 flex-1">
-                {candidate.problem || !isPicked || locked ? (
-                  <p
-                    className={`truncate text-sm ${
-                      candidate.problem ? 'text-gray-400' : 'font-medium text-gray-900'
-                    }`}
-                  >
-                    {candidate.problem ? candidate.fileName : row.name}
-                  </p>
-                ) : (
-                  <input
-                    value={row.name}
-                    maxLength={NAME_MAX}
-                    aria-label={`Name for ${candidate.fileName}`}
-                    onChange={(e) => onRename(candidate.id, e.target.value)}
-                    className={`w-full rounded-md border bg-white px-2 py-1 text-sm font-medium text-gray-900 focus:border-brand-500 focus:outline-hidden focus:ring-2 focus:ring-brand-500/15 ${
-                      row.name.trim() ? 'border-gray-200 hover:border-gray-300' : 'border-red-300'
-                    }`}
-                  />
-                )}
-                <p className="truncate text-[11px] text-gray-500" title={candidate.source ?? undefined}>
-                  {candidate.problem ? (
-                    <span className="font-medium text-amber-700">{candidate.problem}</span>
-                  ) : (row.status === 'failed' || row.status === 'blocked') && row.error ? (
-                    <span className="font-medium text-red-600">{row.error}</span>
-                  ) : (
-                    <>
-                      {formatBytes(candidate.size)}
-                      {candidate.source && <> · {candidate.source}</>}
-                    </>
-                  )}
-                </p>
-              </div>
-
-              <RowState status={row.status} />
-            </li>
-          );
-        })}
+      <ul className="max-h-[26rem] divide-y divide-gray-100 overflow-y-auto">
+        {files.map((file) => (
+          <FileRow
+            key={file.id}
+            file={file}
+            busy={busy}
+            nameMax={rules.name_max}
+            blockedByLimit={
+              !file.selected &&
+              isTickable(file) &&
+              !fitsLimits(file, files, rules)
+            }
+            limitText={limitText}
+            onChange={(patch) => onChange(file.id, patch)}
+          />
+        ))}
       </ul>
     </div>
   );
 }
 
-function RowState({ status }: { status: RowStatus }) {
-  if (status === 'uploading') {
-    return <Loader2 size={16} className="shrink-0 animate-spin text-brand-600" aria-label="Uploading" />;
-  }
-  if (status === 'done') {
-    return <CheckCircle2 size={16} className="shrink-0 text-emerald-600" aria-label="Uploaded" />;
-  }
-  if (status === 'failed' || status === 'blocked') {
-    return <AlertCircle size={16} className="shrink-0 text-red-600" aria-label="Failed" />;
-  }
-  return null;
+function HeaderButton({
+  onClick,
+  disabled,
+  children,
+}: {
+  onClick: () => void;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50 disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:bg-transparent"
+    >
+      {children}
+    </button>
+  );
+}
+
+function FileRow({
+  file,
+  busy,
+  nameMax,
+  blockedByLimit,
+  limitText,
+  onChange,
+}: {
+  file: BatchFile;
+  busy: boolean;
+  nameMax: number;
+  blockedByLimit: boolean;
+  limitText: string;
+  onChange: (patch: Partial<BatchFile>) => void;
+}) {
+  const greyed = file.problem !== null;
+  const done = file.status === 'done';
+  const locked = busy || done || file.status === 'unreadable';
+  const checkboxDisabled = locked || greyed || blockedByLimit;
+  const nameMissing = file.selected && isTickable(file) && !file.name.trim();
+  const noteId = `${file.id}-note`;
+  const origin = file.source ? `${file.source} › ${file.path}` : file.fileName;
+
+  return (
+    <li
+      data-testid={`batch-file-${file.path ?? file.fileName}`}
+      className={`flex items-start gap-3 px-3 py-2.5 ${
+        greyed ? 'bg-gray-50/70' : done ? 'bg-emerald-50/40' : 'bg-white'
+      }`}
+    >
+      <span
+        className="mt-2.5 flex shrink-0"
+        title={blockedByLimit ? limitText : (file.problem ?? undefined)}
+      >
+        <input
+          type="checkbox"
+          checked={file.selected && (isTickable(file) || done)}
+          disabled={checkboxDisabled}
+          onChange={(e) => onChange({ selected: e.target.checked })}
+          aria-label={`Upload ${file.fileName}`}
+          aria-describedby={greyed || blockedByLimit ? noteId : undefined}
+          className="h-4 w-4 rounded border-gray-300 text-brand-600 focus:ring-brand-500 disabled:cursor-not-allowed disabled:opacity-40"
+        />
+      </span>
+      <span className={greyed ? 'opacity-50' : undefined}>
+        <FileBadge fileName={file.fileName} />
+      </span>
+
+      <div className="min-w-0 flex-1">
+        {greyed ? (
+          <p
+            className="truncate py-1.5 text-sm font-medium text-gray-500"
+            title={file.fileName}
+          >
+            {file.fileName}
+          </p>
+        ) : (
+          <input
+            value={file.name}
+            maxLength={nameMax}
+            disabled={locked}
+            onChange={(e) => onChange({ name: e.target.value })}
+            aria-label={`Name for ${file.fileName}`}
+            aria-invalid={nameMissing || undefined}
+            placeholder="Document name"
+            className={`w-full rounded-lg border px-2.5 py-1.5 text-sm text-gray-900 focus:border-brand-500 focus:outline-hidden focus:ring-2 focus:ring-brand-500/15 disabled:bg-transparent disabled:text-gray-600 ${
+              nameMissing ? 'border-red-300' : 'border-gray-200'
+            } ${locked ? 'border-transparent px-0' : ''}`}
+          />
+        )}
+        <p className="mt-0.5 truncate text-xs text-gray-500" title={origin}>
+          {formatBytes(file.size)} · {origin}
+        </p>
+        {greyed && (
+          <p id={noteId} className="mt-0.5 text-xs font-medium text-gray-600">
+            {file.problem}
+          </p>
+        )}
+        {blockedByLimit && (
+          <p id={noteId} className="sr-only">
+            {limitText}
+          </p>
+        )}
+        {nameMissing && (
+          <p className="mt-0.5 text-xs text-red-600">Enter a name.</p>
+        )}
+        {(file.status === 'failed' || file.status === 'unreadable') &&
+          file.error && (
+            <p className="mt-0.5 text-xs text-red-600">{file.error}</p>
+          )}
+      </div>
+
+      <div className="mt-2 w-4 shrink-0">
+        {file.status === 'uploading' && (
+          <span role="img" aria-label="Uploading">
+            <Loader2
+              size={16}
+              className="animate-spin text-brand-600"
+              aria-hidden="true"
+            />
+          </span>
+        )}
+        {done && (
+          <span role="img" aria-label="Uploaded">
+            <CheckCircle2
+              size={16}
+              className="text-emerald-600"
+              aria-hidden="true"
+            />
+          </span>
+        )}
+      </div>
+    </li>
+  );
 }

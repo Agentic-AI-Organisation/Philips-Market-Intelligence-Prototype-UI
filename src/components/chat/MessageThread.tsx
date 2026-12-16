@@ -1,13 +1,12 @@
-import { Bookmark, Bot, ChevronDown, Loader2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Bookmark, Bot, Loader2 } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 
-import type { ChatSource } from '~/api/client';
 import type { ChatMessage } from '~/context/chatStore';
 
 import { ChatMarkdown } from '../ChatMarkdown';
 import { UserAvatar } from '../UserAvatar';
-import { MessageAttachments, PendingStatus } from './attachments';
-import { ChatSourceItem } from './ChatSourceItem';
+import { CopyResponseButton } from './CopyResponseButton';
+import { SourcesBox } from './SourcesBox';
 
 interface MessageThreadProps {
   messages: ChatMessage[];
@@ -15,41 +14,6 @@ interface MessageThreadProps {
   loading: boolean;
   /** Opens the "save this question as a prompt" dialog for a user message. */
   onSaveMessage: (text: string) => void;
-}
-
-/**
- * "Sources" box under an assistant answer — its own bordered card with a
- * header count. Expanded by default, collapsible for long lists.
- */
-function SourcesBox({ sources }: { sources: ChatSource[] }) {
-  const [open, setOpen] = useState(true);
-
-  return (
-    <div className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xs">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-50"
-      >
-        <span className="text-xs font-semibold text-slate-800">Sources</span>
-        <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-          {sources.length}
-        </span>
-        <ChevronDown
-          size={14}
-          className={`ml-auto text-slate-400 transition-transform ${open ? '' : '-rotate-90'}`}
-        />
-      </button>
-      {open && (
-        <div className="space-y-2.5 border-t border-slate-100 px-3.5 py-3">
-          {sources.map((source) => (
-            <ChatSourceItem key={source.index} source={source} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 /**
@@ -64,8 +28,6 @@ export function MessageThread({
   onSaveMessage,
 }: MessageThreadProps) {
   const endRef = useRef<HTMLDivElement>(null);
-  const lastUser = [...messages].reverse().find((m) => m.isUser);
-  const pendingFiles = (lastUser?.attachments ?? []).map((a) => a.file_name);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -86,19 +48,14 @@ export function MessageThread({
               >
                 <Bookmark size={14} />
               </button>
-              <div className="flex max-w-[80%] flex-col items-end">
-                {message.attachments && message.attachments.length > 0 && (
-                  <MessageAttachments attachments={message.attachments} />
-                )}
-                <div className="rounded-2xl rounded-br-sm bg-brand-600 px-4 py-3 text-sm leading-relaxed text-white shadow-xs shadow-brand-500/20">
-                  <p className="whitespace-pre-wrap">{message.text}</p>
-                </div>
+              <div className="max-w-[80%] rounded-2xl rounded-br-sm bg-brand-600 px-4 py-3 text-sm leading-relaxed text-white shadow-xs shadow-brand-500/20">
+                <p className="whitespace-pre-wrap">{message.text}</p>
               </div>
               <UserAvatar className="ml-3" />
             </div>
           ) : (
             <div key={message.id} className="flex justify-start">
-              <div className="mr-3 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-50 border border-indigo-100 text-brand-600 shadow-xs">
+              <div className="mr-3 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand-50 border border-brand-100 text-brand-600 shadow-xs">
                 <Bot className="h-4 w-4" />
               </div>
               {/* Answer and its Sources share one column, so the Sources box
@@ -119,6 +76,12 @@ export function MessageThread({
                 {message.sources && message.sources.length > 0 && (
                   <SourcesBox sources={message.sources} />
                 )}
+                {/* Copy sits last, under Sources, so it ends the reply. */}
+                {!message.error && message.text.trim() && (
+                  <div className="flex">
+                    <CopyResponseButton text={message.text} />
+                  </div>
+                )}
               </div>
             </div>
           )
@@ -126,7 +89,7 @@ export function MessageThread({
 
         {pending && (
           <div className="flex justify-start">
-            <div className="mr-3 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-50 border border-indigo-100 text-brand-600 shadow-xs">
+            <div className="mr-3 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand-50 border border-brand-100 text-brand-600 shadow-xs">
               <Bot className="h-4 w-4" />
             </div>
             <div className="flex items-center gap-2 self-start rounded-2xl rounded-bl-sm border border-slate-200/90 bg-white px-4 py-3 shadow-xs">
@@ -135,7 +98,6 @@ export function MessageThread({
                 <div className="h-2 w-2 animate-bounce rounded-full bg-brand-500 [animation-delay:-0.15s]" />
                 <div className="h-2 w-2 animate-bounce rounded-full bg-brand-500" />
               </div>
-              <PendingStatus key={lastUser?.id} fileNames={pendingFiles} />
             </div>
           </div>
         )}

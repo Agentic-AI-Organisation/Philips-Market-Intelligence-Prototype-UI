@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useSearchParams } from '~/prototype/router';
+import { useLocation, useSearchParams } from '~/prototype/router';
 
 import {
   chatApi,
@@ -21,17 +21,24 @@ import { SavePromptDialog } from '~/components/PromptLibrary/SavePromptDialog';
 import { ConfirmDialog } from '~/components/admin/ConfirmDialog';
 import { Toaster } from '~/components/admin/Toasts';
 import { toast } from '~/components/admin/toast';
-import { useDraftAttachments } from '~/components/chat/attachments';
 import { ChatEmptyState } from '~/components/chat/ChatEmptyState';
+import {
+  ChatLimitBanner,
+  ChatLimitDialog,
+  ChatUsageIndicator,
+} from '~/components/chat/ChatLimitNotices';
 import { ChatSidebar } from '~/components/chat/ChatSidebar';
 import { Composer } from '~/components/chat/Composer';
 import { ConversationHeader } from '~/components/chat/ConversationHeader';
 import { MessageThread } from '~/components/chat/MessageThread';
 import { RenameChatDialog } from '~/components/chat/RenameChatDialog';
+import { useChatLimit } from '~/components/chat/useChatLimit';
 import { useChatStore } from '~/context/ChatStoreContext';
 import { useClientContext } from '~/context/ClientContext';
 import type { ChatMessage } from '~/context/chatStore';
 import { generateSessionId, getUserId } from '~/utils/chatIdentity';
+import { moveChatCount } from '~/utils/chatLimit';
+import { readDeepDiveState } from '~/utils/deepDive';
 
 /** The auto-title lands after /query responds; poll gently for a few seconds. */
 const TITLE_POLL_INTERVAL_MS = 2500;
@@ -48,7 +55,6 @@ function mapHistoryMessages(
     isUser: msg.role === 'user',
     timestamp: new Date(msg.created_at),
     sources: msg.role === 'assistant' ? msg.metadata?.sources : undefined,
-    attachments: msg.role === 'user' ? msg.metadata?.attachments : undefined,
   }));
 }
 
@@ -72,6 +78,7 @@ export function ChatAssistant() {
   const activeChatId = searchParams.get('chat');
   /** Account of a chat opened from the AI Assistant's maximize button. */
   const accountHint = searchParams.get('account');
+  const location = useLocation();
 
   // The AI Assistant window (PanelChat) keeps its in-flight request in the
   // app-wide chat store. When the user maximizes mid-answer, that request
@@ -341,12 +348,6 @@ export function ChatAssistant() {
   const thread = activeChatId ? (threads[activeChatId] ?? []) : [];
   const locked = activeChatId !== null;
   const effectiveAccountId = activeSession?.account_id ?? accountId;
-  const attachments = useDraftAttachments(effectiveAccountId);
-  const clearAttachments = attachments.clear;
-  // Attachments belong to one chat: switching chats drops unsent ones.
-  useEffect(() => {
-    clearAttachments();
-  }, [activeChatId, clearAttachments]);
   const accountName =
     clients.find((c) => c.account_id === effectiveAccountId)?.hospital_name ??
     null;
@@ -381,6 +382,13 @@ export function ChatAssistant() {
   }, [thread, panelPending, handoffAccount, chatStore, storeTick]);
 
   const showEmptyState = displayThread.length === 0 && !historyLoading;
+
+  // Per-chat message limit (src/utils/chatLimit.ts), shared with the AI
+  // Assistant: at the limit this chat stops taking messages.
+  const chatLimit = useChatLimit(
+    activeChatId,
+    displayThread.filter((m) => m.isUser).length
+  );
 
   /**
    * True only when the in-flight query belongs to the chat currently on screen
@@ -481,15 +489,19 @@ export function ChatAssistant() {
     pollTitle,
   ]);
 
-  const handleSend = async (raw: string) => {
+  /**
+   * `deepDiveAccountId`: a deep-dive handoff — start the new chat on that
+   * account and replace the history entry that carried the question.
+   */
+  const handleSend = async (raw: string, deepDiveAccountId?: string) => {
     const text = raw.trim();
-    if (!text || attachments.uploading) return;
-    const sentAttachments = attachments.ready;
+    if (!text) return;
     // Prevent double-sending in the SAME chat if it is already waiting for a
     // response (sent here, or still running from the AI Assistant window).
     if (isPendingForActiveChat) return;
 
-    const chatAccount = activeSession?.account_id ?? accountId;
+    const chatAccount =
+      deepDiveAccountId ?? activeSession?.account_id ?? accountId;
     if (!chatAccount) {
       toast.warning('Choose a target account first');
       return;
@@ -497,8 +509,14 @@ export function ChatAssistant() {
 
     let chatId = activeChatId;
     const isNewChat = chatId === null;
+    // Every message counts toward this chat's limit. At the limit nothing
+    // is sent, the draft stays in the box, and the new-chat options open.
+    const newChatId = chatId ?? crypto.randomUUID();
+    if (!chatLimit.trySend(newChatId, thread.filter((m) => m.isUser).length)) {
+      chatLimit.showNewChatOptions();
+      return;
+    }
     if (chatId === null) {
-      const newChatId = crypto.randomUUID();
       chatId = newChatId;
       localSessionIdsRef.current.add(newChatId);
       loadedThreadsRef.current.add(newChatId);
@@ -514,7 +532,10 @@ export function ChatAssistant() {
         },
         ...prev,
       ]);
-      setSearchParams({ chat: newChatId });
+      setSearchParams(
+        { chat: newChatId },
+        { replace: deepDiveAccountId !== undefined }
+      );
     }
     const targetChatId = chatId;
 
@@ -523,9 +544,7 @@ export function ChatAssistant() {
       text,
       isUser: true,
       timestamp: new Date(),
-      attachments: sentAttachments.length ? sentAttachments : undefined,
     };
-    attachments.clear();
     setThreads((prev) => ({
       ...prev,
       [targetChatId]: [...(prev[targetChatId] ?? []), userMessage],
@@ -545,15 +564,13 @@ export function ChatAssistant() {
           session_id: sessionIdRef.current,
           query: text,
           chat_id: targetChatId,
-          attachment_ids: sentAttachments.length
-            ? sentAttachments.map((a) => a.attachment_id)
-            : undefined,
         },
         controller.signal
       );
 
       finalChatId = result.chat_id;
       if (finalChatId !== targetChatId) {
+        moveChatCount(getUserId(), targetChatId, finalChatId);
         setThreads((prev) => {
           const next = { ...prev };
           const curThread = next[targetChatId] ?? [];
@@ -636,6 +653,24 @@ export function ChatAssistant() {
     }
   };
 
+  // Deep dive from a Home insight (InsightDetailDialog): its question arrives
+  // in router state and opens a new chat on the insight's account. Waits for
+  // the sessions list so the new chat isn't dropped from the sidebar when
+  // that first load lands.
+  const handleSendRef = useRef(handleSend);
+  handleSendRef.current = handleSend;
+  const consumedDeepDiveRef = useRef<string | null>(null);
+  useEffect(() => {
+    const deepDive = readDeepDiveState(location.state);
+    if (!deepDive || sessionsLoading) return;
+    if (consumedDeepDiveRef.current === location.key) return;
+    consumedDeepDiveRef.current = location.key;
+    // handleSend opens the new chat with a replacing navigation, which also
+    // drops this state: Back or a reload never re-sends the question.
+    setAccountId(deepDive.accountId);
+    void handleSendRef.current(deepDive.query, deepDive.accountId);
+  }, [location, sessionsLoading]);
+
   // -------------------------------------------------------------------------
   // Sidebar actions
   // -------------------------------------------------------------------------
@@ -648,6 +683,7 @@ export function ChatAssistant() {
     setSearchParams({ chat: session.chat_id });
   };
 
+  /** Opens a new, blank chat: nothing from the previous one carries over. */
   const handleNewChat = () => {
     historyAbortRef.current?.abort();
     setHistoryLoading(false);
@@ -765,8 +801,9 @@ export function ChatAssistant() {
   // Render
   // -------------------------------------------------------------------------
 
-  const composerPlaceholder =
-    thread.length > 0
+  const composerPlaceholder = chatLimit.reached
+    ? 'This chat is full. Start a new chat to continue.'
+    : thread.length > 0
       ? 'Ask a follow-up...'
       : accountName
         ? `Ask about ${accountName}...`
@@ -774,7 +811,10 @@ export function ChatAssistant() {
 
   return (
     <div
-      className="flex h-full w-full gap-3.5 max-w-[1720px] mx-auto overflow-hidden min-h-0"
+      // One joined card: the sidebar's border-r is the divider between the
+      // chat list and the conversation (ChatGPT-style), not two cards + gap.
+      // Flush to the content area's edges — no frame, radius or shadow.
+      className="flex h-full w-full overflow-hidden min-h-0 bg-white"
       data-purpose="workspace-wrapper"
     >
       {/* LeftSidebar */}
@@ -785,7 +825,7 @@ export function ChatAssistant() {
         accountNameOf={accountNameOf}
         accountOptions={accountOptions}
         pendingChatIds={sidebarPendingChatIds}
-        onNewChat={handleNewChat}
+        onNewChat={() => handleNewChat()}
         onSelect={handleSelect}
         onRename={setRenaming}
         onPin={(session) => void handlePin(session)}
@@ -794,7 +834,7 @@ export function ChatAssistant() {
 
       {/* MainWorkspace */}
       <main
-        className="flex-1 min-w-0 min-h-0 flex flex-col bg-white border border-slate-200/90 rounded-2xl shadow-xs overflow-hidden relative"
+        className="flex-1 min-w-0 min-h-0 flex flex-col bg-white overflow-hidden relative"
         data-purpose="chat-main-container"
       >
         <ConversationHeader
@@ -804,6 +844,7 @@ export function ChatAssistant() {
           accountOptions={accountOptions}
           locked={locked}
           onSelectAccount={setAccountId}
+          extra={<ChatUsageIndicator limit={chatLimit} />}
         />
 
         {showEmptyState ? (
@@ -829,7 +870,6 @@ export function ChatAssistant() {
               disabled={!effectiveAccountId || historyLoading}
               pending={isPendingForActiveChat}
               placeholder={composerPlaceholder}
-              attachments={attachments}
             />
           </div>
         ) : (
@@ -846,20 +886,29 @@ export function ChatAssistant() {
             />
 
             <div className="px-6 pb-6 pt-2 shrink-0 bg-slate-50/60">
+              {/* "Running low", or — once this chat is full — the limit
+                  message with a way to start a new chat. */}
+              <ChatLimitBanner
+                limit={chatLimit}
+                className="mx-auto mb-3 w-full max-w-3xl"
+              />
               <Composer
                 value={input}
                 onChange={setInput}
                 onSend={() => void handleSend(input)}
                 onOpenLibrary={() => setLibraryOpen(true)}
-                disabled={!effectiveAccountId || historyLoading}
+                disabled={
+                  !effectiveAccountId || historyLoading || chatLimit.reached
+                }
                 pending={isPendingForActiveChat}
                 placeholder={composerPlaceholder}
-                attachments={attachments}
               />
             </div>
           </div>
         )}
       </main>
+
+      <ChatLimitDialog limit={chatLimit} onStartNewChat={handleNewChat} />
 
       <RenameChatDialog
         open={renaming !== null}

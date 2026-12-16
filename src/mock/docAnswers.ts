@@ -1,8 +1,8 @@
 /**
- * How documents and chat attachments show up in answers and smart columns.
+ * How documents show up in answers and smart columns.
  *
- * Chat: a question is answered from documents when it lists them, when the
- * turn carries attachments, or when a document matches the question well
+ * Chat: a question is answered from documents when it lists them, or when a
+ * document matches the question well
  * (its text, name or "when to use" instructions). Otherwise the normal
  * research answer is used.
  *
@@ -21,13 +21,10 @@ import {
   feedsSmartColumnsAt,
   statusOf,
   type ColumnKind,
-  type StoredAttachment,
   type StoredDocument,
 } from './data/documents';
 import {
   isListQuestion,
-  isSummaryQuestion,
-  leadSentences,
   mentionsFiles,
   rankSentences,
   terms,
@@ -74,64 +71,7 @@ function docSource(doc: StoredDocument, index: number): ChatSource {
     research_group: 'Documents',
     sub_requirement: '',
     recency: '',
-    document_id: doc.id,
-    file_name: doc.file_name,
   };
-}
-
-function attachmentSource(att: StoredAttachment, index: number): ChatSource {
-  return {
-    index,
-    title: att.file_name,
-    citations: [{ url: '', date: '', source: 'Attached in this chat' }],
-    url: null,
-    research_group: 'Chat attachment',
-    sub_requirement: '',
-    recency: '',
-    attachment_id: att.attachment_id,
-    file_name: att.file_name,
-  };
-}
-
-const UNREADABLE =
-  'In this prototype, text is extracted from Word, PowerPoint, Excel, CSV and text files. Reading PDFs and images is part of the real build.';
-
-// ---------------------------------------------------------------------------
-// Attachments
-// ---------------------------------------------------------------------------
-
-function attachmentAnswer(atts: StoredAttachment[], query: string, explicit: boolean): Answer {
-  const qTerms = terms(query);
-  const sources: ChatSource[] = [];
-  const blocks: string[] = [];
-  const summary = isSummaryQuestion(query) || qTerms.length === 0;
-
-  for (const att of atts) {
-    if (!att.text) {
-      blocks.push(`I couldn't read the text in **${att.file_name}**. ${UNREADABLE}`);
-      continue;
-    }
-    const index = sources.length + 1;
-    const ranked = summary ? [] : rankSentences(att.text, qTerms).slice(0, 3);
-    if (ranked.length > 0) {
-      sources.push(attachmentSource(att, index));
-      blocks.push(
-        `**${att.file_name}** says:\n${ranked.map((s) => `- ${s.text} [${index}]`).join('\n')}`
-      );
-    } else if (summary || explicit) {
-      const lead = leadSentences(att.text, 5);
-      sources.push(attachmentSource(att, index));
-      blocks.push(
-        summary
-          ? `Here are the key points of **${att.file_name}**:\n${lead.map((s) => `- ${s} [${index}]`).join('\n')}`
-          : `I couldn't find anything about that in **${att.file_name}**. It mainly covers:\n${lead
-              .slice(0, 3)
-              .map((s) => `- ${s} [${index}]`)
-              .join('\n')}`
-      );
-    }
-  }
-  return { answer: blocks.join('\n\n'), sources };
 }
 
 // ---------------------------------------------------------------------------
@@ -188,27 +128,12 @@ function listAnswer(accountId: string): Answer {
 // Entry point for /query
 // ---------------------------------------------------------------------------
 
-export function documentAnswer(
-  accountId: string,
-  query: string,
-  turnAttachments: StoredAttachment[],
-  earlierAttachments: StoredAttachment[]
-): Answer | null {
-  if (turnAttachments.length > 0) {
-    const answer = attachmentAnswer(turnAttachments, query, true);
-    if (answer.answer) return answer;
-  }
+export function documentAnswer(accountId: string, query: string): Answer | null {
   if (isListQuestion(query)) return listAnswer(accountId);
 
   const qTerms = terms(query);
   const fileish = mentionsFiles(query);
   if (qTerms.length === 0 && !fileish) return null;
-
-  // Attachments from earlier turns stay available to this chat only.
-  if (earlierAttachments.length > 0 && (fileish || isSummaryQuestion(query))) {
-    const answer = attachmentAnswer(earlierAttachments, query, fileish);
-    if (answer.sources.length > 0) return answer;
-  }
 
   const threshold = fileish ? 2 : 3;
   const candidates = chatDocumentsFor(accountId)
@@ -224,13 +149,7 @@ export function documentAnswer(
     .sort((a, b) => b.score - a.score)
     .slice(0, 2);
 
-  if (candidates.length === 0) {
-    if (earlierAttachments.length > 0 && /\b(it|this|that|attached)\b/i.test(query)) {
-      const answer = attachmentAnswer(earlierAttachments, query, false);
-      if (answer.sources.length > 0) return answer;
-    }
-    return null;
-  }
+  if (candidates.length === 0) return null;
 
   const sources: ChatSource[] = [];
   const bullets: string[] = [];

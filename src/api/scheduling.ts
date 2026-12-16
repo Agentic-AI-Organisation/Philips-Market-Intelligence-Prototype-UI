@@ -80,8 +80,10 @@ export const MODELS = [
   'gpt-5.4',
   'gpt-5.5',
   'gpt-5.6-luna',
+  'gpt-6.2-astra',
 ] as const;
-export const EFFORTS = ['low', 'medium', 'high'] as const;
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
+
 export type ModelName = (typeof MODELS)[number];
 export type Effort = (typeof EFFORTS)[number];
 
@@ -300,7 +302,39 @@ export const schedulingApi = {
     req<NotificationSchedule>('patch', '/notification-schedule', {
       data: payload,
     }),
+
+  // GET /account-sync/status — load status of the ADL → account graph ETL
+  // (written by research-agent). 'never_run' until the first run.
+  getAccountGraphStatus: () =>
+    req<AccountGraphStatus>('get', '/account-sync/status'),
+
+  // GET /account-sync/schedule — the ETL's one global schedule row.
+  getAccountGraphSchedule: () =>
+    req<AccountGraphSchedule>('get', '/account-sync/schedule'),
+
+  // PATCH /account-sync/schedule — partial update; omitted fields keep
+  // their value. next_run_at is recomputed when a cadence field changes.
+  updateAccountGraphSchedule: (payload: UpdateAccountGraphSchedulePayload) =>
+    req<AccountGraphSchedule>('patch', '/account-sync/schedule', {
+      data: payload,
+    }),
 };
+
+/**
+ * GET /account-sync/status. `status` is lower-cased by the API: 'never_run',
+ * 'loading', or whatever research-agent last recorded (e.g. 'ready',
+ * 'failed'). `error` is set when the last run failed.
+ */
+export interface AccountGraphStatus {
+  status: string;
+  error: string | null;
+  updated_at: string | null;
+}
+
+/** GET/PATCH /account-sync/schedule — same columns as the other schedules. */
+export type AccountGraphSchedule = NotificationSchedule;
+export type UpdateAccountGraphSchedulePayload =
+  UpdateNotificationSchedulePayload;
 
 /**
  * GET/PATCH /notification-schedule. Same columns as the account-signal

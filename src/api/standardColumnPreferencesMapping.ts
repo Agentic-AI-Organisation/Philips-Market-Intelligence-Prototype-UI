@@ -1,7 +1,7 @@
 // Pure helpers for per-user smart-column visibility — no axios imports, so
 // they stay unit-testable on their own.
 
-/** One row of GET /signal-columns/standard/available (a hidden column). */
+/** One row of GET /standard-signals/available (a hidden column). */
 export interface AvailableStandardSignal {
   standard_column_id: number;
   signal_title: string;
@@ -65,7 +65,7 @@ export interface SignalColumnRowLike {
 }
 
 /**
- * Whether a GET /signal-columns row is a standard column. Uses the explicit
+ * Whether a GET /personal-signals row is a standard column. Uses the explicit
  * `is_standard` flag; only when it's missing does it fall back to the
  * backend's documented id convention (standard rows carry their catalog id
  * negated, personal rows their own positive serial id).

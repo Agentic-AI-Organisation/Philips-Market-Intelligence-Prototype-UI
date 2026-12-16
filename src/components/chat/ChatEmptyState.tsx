@@ -38,7 +38,7 @@ const THEMES = [
     defaultDesc: 'Executive summary & pain points',
   },
   {
-    bg: 'bg-indigo-50 text-indigo-600',
+    bg: 'bg-brand-50 text-brand-600',
     icon: Sparkles,
     defaultDesc: 'Key account intelligence & metrics',
   },
@@ -102,7 +102,7 @@ export function ChatEmptyState({
       data-purpose="empty-state-greeting"
     >
       {/* Hero Icon Badge */}
-      <div className="w-16 h-16 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-brand-600 shadow-xs shadow-indigo-100/50 mb-6 group cursor-default transition-transform hover:scale-105 duration-200">
+      <div className="w-16 h-16 rounded-2xl bg-brand-50 border border-brand-100 flex items-center justify-center text-brand-600 shadow-xs shadow-brand-100/50 mb-6 group cursor-default transition-transform hover:scale-105 duration-200">
         <MessageSquare className="w-8 h-8 stroke-[1.8]" />
       </div>
 

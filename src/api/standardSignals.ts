@@ -25,14 +25,20 @@ async function req<T>(method: Method, url: string, data?: unknown): Promise<T> {
     return response.data;
   } catch (error) {
     if (isAPIError(error)) {
+      // The backend sends { error_code, error_desc, correlation_id } for
+      // validation failures (e.g. 4055 = duplicate prompt), and FastAPI's
+      // { detail } elsewhere — prefer error_desc so the real reason reaches
+      // the UI.
       const body = error.response?.data as
-        { detail?: unknown; message?: unknown } | undefined;
+        | { error_desc?: unknown; detail?: unknown; message?: unknown }
+        | undefined;
+      const pick = (v: unknown) =>
+        typeof v === 'string' && v.trim() ? v.trim() : undefined;
       const detail =
-        typeof body?.detail === 'string'
-          ? body.detail
-          : typeof body?.message === 'string'
-            ? body.message
-            : error.message;
+        pick(body?.error_desc) ??
+        pick(body?.detail) ??
+        pick(body?.message) ??
+        error.message;
       throw new ApiError(error.response?.status ?? 0, detail);
     }
     throw error;

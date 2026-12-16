@@ -1,5 +1,4 @@
 import type { ChatSource } from '~/api/client';
-import type { ChatAttachment } from '~/api/documents';
 
 export interface ChatMessage {
   id: string;
@@ -7,8 +6,6 @@ export interface ChatMessage {
   isUser: boolean;
   timestamp: Date;
   sources?: ChatSource[];
-  /** Files attached to a user message (chat-only). */
-  attachments?: ChatAttachment[];
   error?: boolean;
   action?: 'refresh-chat' | 'retry-refresh';
 }

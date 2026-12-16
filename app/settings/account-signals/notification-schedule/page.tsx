@@ -1,8 +1,7 @@
 'use client'
 
-// Disabled in the real UI too (its tab is greyed out) — redirect away.
-import { Navigate } from '~/prototype/router'
+import { NotificationScheduleTab } from '~/components/admin/NotificationScheduleTab'
 
 export default function Page() {
-  return <Navigate to="/settings/account-signals/refresh-schedule" replace />
+  return <NotificationScheduleTab />
 }

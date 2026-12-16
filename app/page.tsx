@@ -1,7 +1,8 @@
 'use client'
 
-import { Accounts } from '~/views/Accounts'
+import { Navigate } from '~/prototype/router'
 
+// Home is the landing page; the Accounts list lives at /accounts.
 export default function Page() {
-  return <Accounts />
+  return <Navigate to="/home" replace />
 }

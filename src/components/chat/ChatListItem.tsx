@@ -179,7 +179,7 @@ export function ChatListItem({
           <div
             ref={menuRef}
             style={{ top: `${menuPos.top}px`, right: `${menuPos.right}px` }}
-            className="fixed z-[100] w-36 rounded-xl border border-slate-200 bg-white p-1 shadow-xl text-xs"
+            className="fixed z-[100] w-36 origin-top-right animate-popover-in rounded-xl border border-slate-200 bg-white p-1 shadow-xl text-xs"
             onClick={(e) => e.stopPropagation()}
             role="menu"
           >
