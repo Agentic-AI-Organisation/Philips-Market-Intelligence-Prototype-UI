@@ -1,7 +1,8 @@
 import { useCallback, useRef } from 'react';
 import { useSearchParams } from '~/prototype/router';
 
-import type { Note } from '~/api/notes';
+import { notesListQueryKey, type Note } from '~/api/notes';
+import { useAppQueryClient } from '~/utils/useCachedQuery';
 
 import { NoteEditPage } from './NoteEditPage';
 import { NoteReadPage } from './NoteReadPage';
@@ -56,17 +57,23 @@ export function AccountNotes({ accountId }: { accountId: string }) {
   };
 
   const remember = (note: Note) => cache.current.set(note.id, note);
-  const forget = (id: string) => cache.current.delete(id);
+  // The notes list is cached: a save or delete re-reads it (every page and
+  // search), so going back to the list shows the change.
+  const client = useAppQueryClient();
+  const refreshList = () =>
+    void client.invalidateQueries({ queryKey: notesListQueryKey(accountId) });
+  const saved = (note: Note) => {
+    remember(note);
+    refreshList();
+  };
+  const forget = (id: string) => {
+    cache.current.delete(id);
+    refreshList();
+  };
 
   let page;
   if (!noteParam) {
-    page = (
-      <NotesListPage
-        accountId={accountId}
-        nav={nav}
-        onDeleted={forget}
-      />
-    );
+    page = <NotesListPage accountId={accountId} nav={nav} onDeleted={forget} />;
   } else if (editing) {
     const id = noteParam === 'new' ? null : noteParam;
     page = (
@@ -76,7 +83,7 @@ export function AccountNotes({ accountId }: { accountId: string }) {
         noteId={id}
         cached={id ? cache.current.get(id) : undefined}
         nav={nav}
-        onSaved={remember}
+        onSaved={saved}
         onDeleted={forget}
       />
     );

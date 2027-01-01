@@ -69,4 +69,17 @@ export const personalSignalsApi = {
       `/personal-signals/${encodeURIComponent(id)}/preference`,
       { column_order: columnOrder }
     ),
+
+  // PUT /personal-signals/{id}/preference — partial update of this user's
+  // own position and/or "All accounts" visibility for the column. Only
+  // the fields passed are changed.
+  setPreference: (
+    id: number,
+    body: { column_order?: number; is_visible?: boolean }
+  ) =>
+    req<unknown>(
+      'put',
+      `/personal-signals/${encodeURIComponent(id)}/preference`,
+      body
+    ),
 };

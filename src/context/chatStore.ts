@@ -1,12 +1,23 @@
 import type { ChatSource } from '~/api/client';
 
+/** A file sent with a question (shown under it in this session only). */
+export interface ChatMessageAttachment {
+  id: string;
+  name: string;
+  file_name: string;
+}
+
 export interface ChatMessage {
   id: string;
   text: string;
   isUser: boolean;
   timestamp: Date;
   sources?: ChatSource[];
+  /** Questions only: the files attached to it. */
+  attachments?: ChatMessageAttachment[];
   error?: boolean;
+  /** The user stopped this answer: a muted marker, not an error. */
+  stopped?: boolean;
   action?: 'refresh-chat' | 'retry-refresh';
 }
 
@@ -21,6 +32,16 @@ export class CappedMessageMap extends Map<string, ChatMessage[]> {
     );
     return this;
   }
+}
+
+/** A Chat Assistant question still waiting for its answer. */
+export interface AssistantPendingQuery {
+  accountId: string;
+  question: ChatMessage;
+  /** Sent as a chat's first message: the server doesn't list the chat yet. */
+  isNewChat: boolean;
+  /** ISO time it was sent. */
+  sentAt: string;
 }
 
 export interface ChatStore {
@@ -39,6 +60,15 @@ export interface ChatStore {
    * previous conversation before the new one has any messages.
    */
   newChatAccounts: Set<string>;
+  /**
+   * Chat Assistant questions in flight, by chat_id. The request keeps
+   * running when the page unmounts (e.g. the user opens another page while
+   * a Deep dive is answering); a remounted Chat Assistant shows the question
+   * from here and reloads the chat from the server once it's answered.
+   */
+  assistantPending: Map<string, AssistantPendingQuery>;
+  /** chat_ids the server replaced when answering: sent id → server id. */
+  assistantRenamed: Map<string, string>;
   /**
    * Re-render subscriber. Containers are mutated outside React (and the
    * mutating PanelChat instance may have unmounted — e.g. send on A, switch
@@ -59,6 +89,8 @@ export function createChatStore(): ChatStore {
     chatIds: new Map(),
     sessionIds: new Map(),
     newChatAccounts: new Set(),
+    assistantPending: new Map(),
+    assistantRenamed: new Map(),
     subscribe: (fn: () => void) => {
       listeners.add(fn);
       return () => {

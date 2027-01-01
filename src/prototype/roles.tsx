@@ -22,51 +22,89 @@ export const PROTOTYPE_USER = {
 };
 
 const STORAGE_KEY = 'prototype.isAdmin';
+const SUPER_USER_STORAGE_KEY = 'prototype.isSuperUser';
 
 interface RoleContextValue {
+  /** acc_int.admin */
   isAdmin: boolean;
   setIsAdmin: (value: boolean) => void;
+  /** acc_int.superuser: same document rights as an admin, nothing else. */
+  isSuperUser: boolean;
+  setIsSuperUser: (value: boolean) => void;
 }
 
 const RoleContext = createContext<RoleContextValue>({
   isAdmin: true,
   setIsAdmin: () => {},
+  isSuperUser: false,
+  setIsSuperUser: () => {},
 });
 
 // Read by the mock backend, which runs outside React, so admin-only
 // endpoints can return 401 exactly like research-api does.
 let currentIsAdmin = true;
+let currentIsSuperUser = false;
 export function prototypeIsAdmin(): boolean {
   return currentIsAdmin;
+}
+export function prototypeIsSuperUser(): boolean {
+  return currentIsSuperUser;
+}
+/** research-api's document rights: acc_int.admin or acc_int.superuser. */
+export function prototypeCanManageDocuments(): boolean {
+  return currentIsAdmin || currentIsSuperUser;
+}
+
+function stored(key: string): boolean | null {
+  try {
+    const value = window.localStorage.getItem(key);
+    return value === null ? null : value === '1';
+  } catch {
+    return null; // storage unavailable — keep the default
+  }
+}
+
+function remember(key: string, value: boolean) {
+  try {
+    window.localStorage.setItem(key, value ? '1' : '0');
+  } catch {
+    // storage unavailable — the toggle still works for this session
+  }
 }
 
 export function RoleProvider({ children }: { children: ReactNode }) {
   const [isAdmin, setIsAdminState] = useState(true);
+  const [isSuperUser, setIsSuperUserState] = useState(false);
 
   useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(STORAGE_KEY);
-      if (stored !== null) {
-        currentIsAdmin = stored === '1';
-        setIsAdminState(stored === '1');
-      }
-    } catch {
-      // storage unavailable — keep the default
+    const admin = stored(STORAGE_KEY);
+    if (admin !== null) {
+      currentIsAdmin = admin;
+      setIsAdminState(admin);
+    }
+    const superUser = stored(SUPER_USER_STORAGE_KEY);
+    if (superUser !== null) {
+      currentIsSuperUser = superUser;
+      setIsSuperUserState(superUser);
     }
   }, []);
 
   const setIsAdmin = useCallback((value: boolean) => {
     currentIsAdmin = value;
     setIsAdminState(value);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, value ? '1' : '0');
-    } catch {
-      // storage unavailable — the toggle still works for this session
-    }
+    remember(STORAGE_KEY, value);
+  }, []);
+
+  const setIsSuperUser = useCallback((value: boolean) => {
+    currentIsSuperUser = value;
+    setIsSuperUserState(value);
+    remember(SUPER_USER_STORAGE_KEY, value);
   }, []);
 
   return (
-    <RoleContext.Provider value={{ isAdmin, setIsAdmin }}>
+    <RoleContext.Provider
+      value={{ isAdmin, setIsAdmin, isSuperUser, setIsSuperUser }}
+    >
       {children}
     </RoleContext.Provider>
   );

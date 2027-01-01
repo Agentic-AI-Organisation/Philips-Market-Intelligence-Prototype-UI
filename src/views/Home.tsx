@@ -9,10 +9,13 @@ import { useMemo, useState } from 'react';
 import { homeServices, type HomeServices } from '~/api/homeServices';
 import type { InsightSort } from '~/api/insights';
 import type { MeetingWhen } from '~/api/meetings';
+import { PageLoadingVeil } from '~/components/PageLoadingVeil';
 import { SearchableSelect } from '~/components/admin/SearchableSelect';
 import { InsightsPanel } from '~/components/home/InsightsPanel';
 import { MeetingsPanel } from '~/components/home/MeetingsPanel';
 import {
+  HOME_INSIGHT_MAX_DAYS,
+  HOME_INSIGHT_PERIOD_DEFAULT,
   INSIGHT_PERIOD_OPTIONS,
   insightAccountOptions,
 } from '~/components/home/insightFilter';
@@ -36,6 +39,8 @@ export function Home({
   services = homeServices,
 }: { services?: HomeServices } = {}) {
   const [tab, setTab] = useState<HomeTab>('insights');
+  // The open list (Insights or Meetings) is loading: veil the whole page.
+  const [listLoading, setListLoading] = useState(true);
   const [sort, setSort] = useState<InsightSort>('desc');
   const [when, setWhen] = useState<MeetingWhen>('upcoming');
   const meetingsAvailable = services.meetings !== null;
@@ -43,9 +48,12 @@ export function Home({
   // it). Options come from the user's whole feed, loaded the first time the
   // dropdown is opened — until then the list shows the loading/error text.
   const [accountId, setAccountId] = useState('');
-  // Sent-within filter: '' = all time, else a number of days.
-  const [period, setPeriod] = useState('');
-  const allInsights = useAllInsights(services.insights);
+  // Sent-within filter, in days: Home shows at most the last 30 days.
+  const [period, setPeriod] = useState<string>(HOME_INSIGHT_PERIOD_DEFAULT);
+  // Home shows the last 30 days only: GET /insights has no date filter, so
+  // the feed is loaded newest-first up to 30 days back, then filtered,
+  // sorted and paged in the browser. The account options come from it too.
+  const allInsights = useAllInsights(services.insights, HOME_INSIGHT_MAX_DAYS);
   const accountOptions = useMemo(
     () => insightAccountOptions(allInsights.items ?? []),
     [allInsights.items]
@@ -58,7 +66,20 @@ export function Home({
 
   return (
     // Side gutter comes from Layout's <main> (16px), like every page.
-    <div className="flex flex-col gap-2">
+    // flex-1 makes the page fill the screen, so the loading veil covers it.
+    <div
+      aria-busy={listLoading}
+      className="relative flex flex-1 flex-col gap-2"
+    >
+      {listLoading && (
+        <PageLoadingVeil
+          label={
+            tab === 'insights' || !services.meetings
+              ? 'Loading insights…'
+              : 'Loading meetings…'
+          }
+        />
+      )}
       {/* Heading, tabs and filters share one row, so the list starts right
           under the top bar. */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -147,7 +168,8 @@ export function Home({
                 value={period}
                 onChange={(e) => setPeriod(e.target.value)}
                 className={`${CONTROL_HEIGHT} cursor-pointer appearance-none rounded-lg border pr-7 pl-7 text-xs font-medium outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-brand-500 ${
-                  period
+                  // Highlighted when narrowed below the default 30 days.
+                  period !== HOME_INSIGHT_PERIOD_DEFAULT
                     ? 'border-brand-300 bg-brand-50 text-brand-800'
                     : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
                 }`}
@@ -210,11 +232,27 @@ export function Home({
             service={services.insights}
             sort={sort}
             accountId={accountId}
-            sentWithinDays={Number(period) || 0}
+            sentWithinDays={Number(period) || HOME_INSIGHT_MAX_DAYS}
             loadAll={allInsights.load}
+            // The page's veil shows the spinner; keep the space blank.
+            loadingView={<div aria-hidden="true" className="min-h-[45vh]" />}
+            onLoadingChange={setListLoading}
+            // At the widest period, "choose a longer period" isn't an option.
+            {...(!accountId && period === HOME_INSIGHT_PERIOD_DEFAULT
+              ? {
+                  emptyTitle: 'No insights in the last 30 days',
+                  emptyText:
+                    'Insights sent to you about your accounts will appear here.',
+                }
+              : {})}
           />
         ) : (
-          <MeetingsPanel service={services.meetings} when={when} />
+          <MeetingsPanel
+            service={services.meetings}
+            when={when}
+            loadingView={<div aria-hidden="true" className="min-h-[45vh]" />}
+            onLoadingChange={setListLoading}
+          />
         )}
       </div>
     </div>

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, type Dispatch, type SetStateAction } from 'react';
 
 import {
   notificationSubscriptionsApi,
@@ -8,47 +9,54 @@ import {
 import type { SubscriptionItem } from './types';
 import { loadErrorMessage, useOptimisticToggle } from './useOptimisticToggle';
 
+const SUBSCRIPTIONS_QUERY_KEY = ['subscriptions'] as const;
+
 /**
- * Standard signals: GET /notification-subscriptions + PATCH enable/disable.
- * With `enabled: false` nothing is fetched and no items are returned — used
- * to keep admins from loading subscriptions at all.
+ * Standard + personal signals: GET /notification-subscriptions + PATCH
+ * enable/disable. One subscription flag per (user, signal) — the same
+ * flag regardless of which view (or "All accounts") is open when it's
+ * toggled; who actually gets notified is a dynamic function of where the
+ * signal is currently visible (computed server-side), not a second stored
+ * flag here. With `enabled: false` nothing is fetched and no items are
+ * returned — used to keep admins from loading subscriptions at all.
+ *
+ * Cached under a fixed key (no longer per-view) — once fetched, every view
+ * and "All accounts" alike read from the same cache entry instead of
+ * refetching on every switch.
  */
-export function useStandardSubscriptions({ enabled = true } = {}) {
-  const [subscriptions, setSubscriptions] = useState<StandardSubscription[]>(
-    []
+export function useStandardSubscriptions({
+  enabled = true,
+}: { enabled?: boolean } = {}) {
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: SUBSCRIPTIONS_QUERY_KEY,
+    queryFn: () => notificationSubscriptionsApi.list(),
+    enabled,
+  });
+
+  const subscriptions = useMemo(
+    () => (enabled ? (query.data ?? []) : []),
+    [enabled, query.data]
   );
-  const [isLoading, setIsLoading] = useState(enabled);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
 
-  useEffect(() => {
-    if (!enabled) {
-      setSubscriptions([]);
-      setError(null);
-      setIsLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setIsLoading(true);
-    setError(null);
-    notificationSubscriptionsApi
-      .list()
-      .then((list) => {
-        if (cancelled) return;
-        setSubscriptions(list);
-        setIsLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(loadErrorMessage(err, 'Failed to load subscriptions'));
-        setIsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [enabled, refreshKey]);
+  const reload = () => {
+    void queryClient.invalidateQueries({ queryKey: SUBSCRIPTIONS_QUERY_KEY });
+  };
 
-  const reload = () => setRefreshKey((k) => k + 1);
+  // Adapts useOptimisticToggle's plain useState-shaped setter onto the
+  // query cache, so its existing optimistic-update/rollback logic patches
+  // React Query's cache instead of local component state.
+  const setSubscriptions: Dispatch<SetStateAction<StandardSubscription[]>> = (
+    update
+  ) => {
+    queryClient.setQueryData<StandardSubscription[]>(
+      SUBSCRIPTIONS_QUERY_KEY,
+      (prev) => {
+        if (!prev) return prev;
+        return typeof update === 'function' ? update(prev) : update;
+      }
+    );
+  };
 
   const { pending, toggle } = useOptimisticToggle<StandardSubscription>({
     items: subscriptions,
@@ -77,5 +85,15 @@ export function useStandardSubscriptions({ enabled = true } = {}) {
     [subscriptions, pending]
   );
 
-  return { items, isLoading, error, reload, toggle };
+  return {
+    items,
+    // Mirrors the old useState(enabled)-seeded isLoading exactly: when
+    // disabled, this was never loading in the first place.
+    isLoading: enabled && query.isPending,
+    error: query.error
+      ? loadErrorMessage(query.error, 'Failed to load subscriptions')
+      : null,
+    reload,
+    toggle,
+  };
 }

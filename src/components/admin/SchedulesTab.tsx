@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { ApiError, humanize } from '~/api/client';
 import {
@@ -9,6 +9,7 @@ import {
   type StatusFilter,
 } from '~/api/scheduling';
 import { accessDeniedMessage, isAccessDenied } from '~/utils/adminRole';
+import { useAppQueryClient, useCachedQuery } from '~/utils/useCachedQuery';
 
 import { ConfirmDialog } from './ConfirmDialog';
 import { Cadence } from './ScheduleBits';
@@ -33,7 +34,6 @@ export function SchedulesTab() {
   const [researchGroupId, setResearchGroupId] = useState(ALL);
   const [status, setStatus] = useState<StatusFilter>('enabled');
   const [page, setPage] = useState(0);
-  const [refreshKey, setRefreshKey] = useState(0);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ScheduleConfig | null>(null);
@@ -50,50 +50,34 @@ export function SchedulesTab() {
   // already-scheduled footnote exist nowhere else, so page loads skip it.
   const [coverageLoading, setCoverageLoading] = useState(false);
 
-  const [rows, setRows] = useState<ScheduleConfig[] | undefined>(undefined);
-  const [listError, setListError] = useState<string | null>(null);
-  const [loadingList, setLoadingList] = useState(true);
+  // For status 'all' the is_enabled flag is omitted, so the API returns
+  // both enabled and paused rows.
+  const scheduleFilters = {
+    account_id: accountId === ALL ? undefined : accountId,
+    research_group_id: researchGroupId === ALL ? undefined : researchGroupId,
+    status,
+    limit: PAGE_SIZE,
+    offset: page * PAGE_SIZE,
+  };
+  const {
+    data: rows,
+    loading: loadingList,
+    error: listError,
+  } = useCachedQuery<ScheduleConfig[]>({
+    queryKey: ['schedules', scheduleFilters],
+    queryFn: () => schedulingApi.listSchedules(scheduleFilters),
+    errorMessage: (err) =>
+      isAccessDenied(err)
+        ? accessDeniedMessage()
+        : err instanceof Error
+          ? err.message
+          : 'Failed to load schedules',
+  });
+  const queryClient = useAppQueryClient();
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoadingList(true);
-    setListError(null);
-    const base = {
-      account_id: accountId === ALL ? undefined : accountId,
-      research_group_id: researchGroupId === ALL ? undefined : researchGroupId,
-    };
-    const fail = (err: unknown) => {
-      if (cancelled) return;
-      setListError(
-        isAccessDenied(err)
-          ? accessDeniedMessage()
-          : err instanceof Error
-            ? err.message
-            : 'Failed to load schedules'
-      );
-      setLoadingList(false);
-    };
-    // For status 'all' the is_enabled flag is omitted, so the API returns
-    // both enabled and paused rows.
-    schedulingApi
-      .listSchedules({
-        ...base,
-        status,
-        limit: PAGE_SIZE,
-        offset: page * PAGE_SIZE,
-      })
-      .then((list) => {
-        if (cancelled) return;
-        setRows(list);
-        setLoadingList(false);
-      })
-      .catch(fail);
-    return () => {
-      cancelled = true;
-    };
-  }, [accountId, researchGroupId, status, page, refreshKey]);
-
-  const revalidate = () => setRefreshKey((k) => k + 1);
+  // A save can move rows between pages/filters: re-read every cached page.
+  const revalidate = () =>
+    void queryClient.invalidateQueries({ queryKey: ['schedules'] });
   const hasNextPage = (rows?.length ?? 0) === PAGE_SIZE;
 
   const accountOptions = useMemo(

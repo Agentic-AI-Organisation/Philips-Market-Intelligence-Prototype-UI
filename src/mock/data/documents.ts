@@ -1,13 +1,23 @@
 /**
- * Document store for the mock backend: account and organization documents,
- * and the signed-in user's on/off choice for organization documents.
+ * Document store for the mock backend: account documents, organization
+ * documents and chat attachments, with the same rights as research-api.
  * Seeded with synthetic sample files.
  *
- * Smart columns: account documents feed custom smart columns; organization
- * documents feed standard smart columns (never custom ones). A document
- * feeds columns only from the first refresh after it was enabled (`sc_from`)
- * and stops at the first refresh after it was disabled or deleted (`sc_to`).
- * The per-user switch on organization documents affects chat only.
+ * Rights (research-api works these out and sends can_edit / can_delete):
+ * - account documents: the uploader, and any admin or super user (they also
+ *   see other people's Private documents)
+ * - organization documents: any admin or super user
+ * - chat attachments: seen only by their uploader; never edited; the
+ *   uploader may delete them
+ *
+ * Status: uploaded (queued) → processing → ready | failed, like the
+ * research-agent pipeline. Small files take a few seconds.
+ *
+ * Smart columns: NOT in this release — documents don't feed smart columns
+ * yet (DOCUMENTS_FEED_SMART_COLUMNS). The window logic below is kept for
+ * when they do: account documents feed custom columns, organization
+ * documents feed standard ones, from the first refresh after being enabled
+ * (`sc_from`) until the first refresh after being disabled (`sc_to`).
  */
 
 import type {
@@ -16,7 +26,7 @@ import type {
   DocumentScope,
   DocumentVisibility,
 } from '~/api/documents';
-import { PROTOTYPE_USER } from '~/prototype/roles';
+import { PROTOTYPE_USER, prototypeCanManageDocuments } from '~/prototype/roles';
 
 import { makePdf } from '../pdf';
 import { CURRENT_USER } from '../util';
@@ -26,6 +36,8 @@ export interface StoredDocument {
   id: string;
   scope: DocumentScope;
   account_id: string | null;
+  /** Chat attachments only. */
+  chat_id: string | null;
   name: string;
   file_name: string;
   content_type: string;
@@ -33,11 +45,15 @@ export interface StoredDocument {
   visibility: DocumentVisibility;
   use_in: DocumentFeature[];
   instructions: string | null;
-  /** Processing until this time (ms). */
+  /** "uploaded" (queued) until this time (ms), then "processing". */
+  processing_at: number;
+  /** "processing" until this time (ms), then "ready" — or "failed" with failed_reason. */
   ready_at: number;
   failed_reason: string | null;
   owner_id: string;
   owner_name: string;
+  /** User id of the last person who edited the details. */
+  updated_by: string | null;
   created_at: string;
   updated_at: string;
   /** Extracted text; null when it couldn't be read. */
@@ -75,6 +91,7 @@ interface Seed {
   owner: { id: string; name: string };
   days_ago: number;
   failed?: string;
+  updated_by?: string;
   text: string;
 }
 
@@ -121,6 +138,7 @@ const SEEDS: Seed[] = [
     instructions: 'Use for contract terms, pricing tiers and renewal dates.',
     owner: OTHERS.priya,
     days_ago: 40,
+    updated_by: OTHERS.laura.id,
     text: [
       '## Agreement',
       'This Master Purchase Agreement between Philips and HCA Healthcare was signed on 3 February 2026 and runs for five years, until 2 February 2031.',
@@ -151,6 +169,24 @@ const SEEDS: Seed[] = [
       'They want a single vendor-neutral archive across all divisions by the end of 2028.',
       'Dana raised concerns about CT downtime during the replacement program, so they need a phased rollout plan.',
       'Action: send a reference architecture and two customer references by 1 December.',
+    ].join('\n'),
+  },
+  {
+    // Someone else's Private document: hidden from regular users, listed
+    // (and editable) for admins and super users, never used in their chats.
+    id: 'doc-hca-pricing-private',
+    scope: 'account',
+    account_id: 'Acc_001',
+    name: 'HCA pricing worksheet (draft)',
+    ext: 'txt',
+    size_kb: 4,
+    visibility: 'private',
+    use_in: ['chat'],
+    owner: OTHERS.daniel,
+    days_ago: 3,
+    text: [
+      'Draft pricing worksheet for the HCA CT replacement program.',
+      'Proposed discount for the six CT scanners: 16% off list, subject to approval by the regional director.',
     ].join('\n'),
   },
   {
@@ -318,6 +354,7 @@ export const documents: StoredDocument[] = SEEDS.map((seed) => {
     id: seed.id,
     scope: seed.scope,
     account_id: seed.account_id,
+    chat_id: null,
     name: seed.name,
     file_name: `${seed.name.replace(/[–:]/g, '-').replace(/\s+/g, ' ')}.${seed.ext}`,
     content_type: CONTENT_TYPES[seed.ext],
@@ -325,10 +362,12 @@ export const documents: StoredDocument[] = SEEDS.map((seed) => {
     visibility: seed.visibility,
     use_in: seed.use_in,
     instructions: seed.instructions ?? null,
+    processing_at: Math.min(created, SEEDED_SC_FROM),
     ready_at: Math.min(created, SEEDED_SC_FROM),
     failed_reason: seed.failed ?? null,
     owner_id: seed.owner.id,
     owner_name: seed.owner.name,
+    updated_by: seed.updated_by ?? null,
     created_at: new Date(created).toISOString(),
     updated_at: new Date(created).toISOString(),
     text: seed.failed ? null : seed.text,
@@ -339,9 +378,8 @@ export const documents: StoredDocument[] = SEEDS.map((seed) => {
   };
 });
 
-/** Organization documents the signed-in user turned off (id → since, ms). */
-export const orgDocsTurnedOff = new Map<string, number>();
-
+/** Documents don't feed smart columns in this release. */
+export const DOCUMENTS_FEED_SMART_COLUMNS = false;
 
 // ---------------------------------------------------------------------------
 // Rules
@@ -355,32 +393,70 @@ export function isOwner(doc: StoredDocument): boolean {
   return doc.owner_id === CURRENT_USER;
 }
 
-/** Organization documents are for everyone; account documents per visibility. */
+/** acc_int.admin or acc_int.superuser. */
+const isManager = () => prototypeCanManageDocuments();
+
+/**
+ * Who sees a document in lists and may download it:
+ * - organization: everyone
+ * - account: its uploader, everyone when Public, and admins / super users
+ *   (Private ones too)
+ * - chat attachment: its uploader only
+ */
 export function canSee(doc: StoredDocument): boolean {
   if (doc.deleted_at !== null) return false;
-  return doc.scope === 'organization' || isOwner(doc) || doc.visibility === 'public';
+  if (doc.scope === 'organization') return true;
+  if (doc.scope === 'chat') return isOwner(doc);
+  return isOwner(doc) || doc.visibility === 'public' || isManager();
+}
+
+/** Edit details: never for chat attachments. */
+export function canEdit(doc: StoredDocument): boolean {
+  if (doc.scope === 'chat') return false;
+  if (doc.scope === 'organization') return isManager();
+  return isOwner(doc) || isManager();
+}
+
+export function canDelete(doc: StoredDocument): boolean {
+  if (doc.scope === 'chat') return isOwner(doc);
+  return canEdit(doc);
 }
 
 export function statusOf(doc: StoredDocument, at = Date.now()) {
-  if (doc.failed_reason) return 'failed' as const;
-  return at < doc.ready_at ? ('processing' as const) : ('ready' as const);
+  if (at < doc.processing_at) return 'uploaded' as const;
+  if (at < doc.ready_at) return 'processing' as const;
+  return doc.failed_reason ? ('failed' as const) : ('ready' as const);
 }
 
-export function enabledForMe(doc: StoredDocument): boolean {
-  return doc.scope !== 'organization' || !orgDocsTurnedOff.has(doc.id);
-}
-
-/** Documents the assistant may use in this user's chats about an account. */
-export function chatDocumentsFor(accountId: string): StoredDocument[] {
+/**
+ * Documents the assistant may use in this user's chat about an account —
+ * the same filter chatquery-api runs (document_access.allowed_documents):
+ * ready, "Use in: Chat", and
+ * - organization documents, or
+ * - this account's documents that are Public or the user's own (an admin's
+ *   chat does NOT use other people's Private documents), or
+ * - this chat's attachments, uploaded by the user.
+ */
+export function chatDocumentsFor(accountId: string, chatId?: string | null): StoredDocument[] {
   return documents.filter(
     (d) =>
-      canSee(d) &&
-      (d.scope === 'organization' || d.account_id === accountId) &&
+      d.deleted_at === null &&
       statusOf(d) === 'ready' &&
       d.use_in.includes('chat') &&
-      enabledForMe(d) &&
-      d.text
+      d.text &&
+      (d.scope === 'organization' ||
+        (d.scope === 'account' &&
+          d.account_id === accountId &&
+          (d.visibility === 'public' || isOwner(d))) ||
+        (d.scope === 'chat' && !!chatId && d.chat_id === chatId && isOwner(d)))
   );
+}
+
+/** This chat's attachments by the user, oldest first. */
+export function chatAttachments(chatId: string): StoredDocument[] {
+  return documents
+    .filter((d) => d.scope === 'chat' && d.chat_id === chatId && d.deleted_at === null && isOwner(d))
+    .sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
 }
 
 export type ColumnKind = 'custom' | 'standard';
@@ -407,6 +483,7 @@ export function toApi(doc: StoredDocument): Document {
     id: doc.id,
     scope: doc.scope,
     account_id: doc.account_id,
+    chat_id: doc.chat_id,
     name: doc.name,
     file_name: doc.file_name,
     content_type: doc.content_type,
@@ -418,7 +495,9 @@ export function toApi(doc: StoredDocument): Document {
     status_detail: status === 'failed' ? doc.failed_reason : null,
     uploaded_by: { user_id: doc.owner_id, name: doc.owner_name },
     is_owner: isOwner(doc),
-    enabled_for_me: enabledForMe(doc),
+    can_edit: canEdit(doc),
+    can_delete: canDelete(doc),
+    updated_by: doc.updated_by,
     created_at: doc.created_at,
     updated_at: doc.updated_at,
   };
@@ -445,7 +524,8 @@ export function feedsSmartColumnsAt(
   at: number,
   kind: ColumnKind
 ): boolean {
-  if (columnKindOf(doc) !== kind) return false;
+  if (!DOCUMENTS_FEED_SMART_COLUMNS) return false;
+  if (doc.scope === 'chat' || columnKindOf(doc) !== kind) return false;
   if (doc.scope === 'account') {
     if (doc.account_id !== accountId) return false;
     if (!isOwner(doc) && doc.visibility !== 'public') return false;

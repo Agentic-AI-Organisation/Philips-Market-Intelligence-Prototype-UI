@@ -3,10 +3,9 @@
  * quick/system/saved prompts.
  */
 
-import type { ClientSummary } from '~/api/client';
 import type { QuickPrompt, SavedPrompt, SystemPrompt } from '~/api/prompts';
 
-import { ACCOUNTS, findAccount } from './data/accounts';
+import { findAccount } from './data/accounts';
 import {
   RESEARCH_AREAS,
   findArea,
@@ -22,8 +21,6 @@ import {
   accountNotFound,
   bodyOf,
   nowIso,
-  queryInt,
-  queryOne,
   requireAdmin,
   trimmedString,
   unprocessable,
@@ -36,47 +33,7 @@ import {
 
 route('research', 'GET', '/health', () => ({ status: 'ok' }));
 
-route(
-  'research',
-  'GET',
-  '/accounts',
-  (req) => {
-    const limit = queryInt(req, 'limit', 100);
-    const offset = Math.max(0, queryInt(req, 'offset', 0));
-    if (limit > 500) {
-      return reply(422, {
-        detail: [
-          {
-            loc: ['query', 'limit'],
-            msg: 'Input should be less than or equal to 500',
-            type: 'less_than_equal',
-          },
-        ],
-      });
-    }
-    const search = queryOne(req, 'search')?.trim().toLowerCase();
-    const matched: ClientSummary[] = search
-      ? ACCOUNTS.filter((a) => a.hospital_name.toLowerCase().includes(search))
-      : ACCOUNTS;
-    return {
-      items: matched.slice(offset, offset + limit),
-      total: matched.length,
-      limit,
-      offset,
-    };
-  },
-  { delayMs: 150 }
-);
-
-route('research', 'GET', '/accounts/:accountId', (req) => {
-  const account = findAccount(req.params.accountId);
-  return account ?? accountNotFound(req.params.accountId);
-});
-
-// No logos in the prototype (every account has has_logo: false).
-route('research', 'GET', '/accounts/:accountId/logo', (req) =>
-  notFound(`No logo stored for account ${req.params.accountId}`)
-);
+// GET /accounts, /accounts/{id} and the logo live in accountsApi.ts.
 
 // ---------------------------------------------------------------------------
 // Research areas + per-account research

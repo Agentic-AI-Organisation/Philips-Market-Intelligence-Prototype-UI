@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 
 import { promptsApi, type SystemPrompt } from '~/api/prompts';
 import { isAccessDenied } from '~/utils/adminRole';
+import { useCachedQuery } from '~/utils/useCachedQuery';
 
 interface SystemLibraryTabProps {
   search: string;
@@ -12,36 +13,21 @@ const RENDER_CAP = 15;
 
 /** Read-only admin repository. Click a card to load it into chat. */
 export function SystemLibraryTab({ search, onUse }: SystemLibraryTabProps) {
-  const [prompts, setPrompts] = useState<SystemPrompt[] | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    promptsApi
-      .listSystemPrompts()
-      .then((list) => {
-        if (cancelled) return;
-        setPrompts(list);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(
-          isAccessDenied(err)
-            ? 'System prompts need an admin role. Ask your administrator for access.'
-            : err instanceof Error
-              ? err.message
-              : 'Failed to load system prompts'
-        );
-        setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  // Same cache as Settings → System prompts.
+  const {
+    data: prompts,
+    loading,
+    error,
+  } = useCachedQuery<SystemPrompt[]>({
+    queryKey: ['systemPrompts'],
+    queryFn: () => promptsApi.listSystemPrompts(),
+    errorMessage: (err) =>
+      isAccessDenied(err)
+        ? 'System prompts need an admin role. Ask your administrator for access.'
+        : err instanceof Error
+          ? err.message
+          : 'Failed to load system prompts',
+  });
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();

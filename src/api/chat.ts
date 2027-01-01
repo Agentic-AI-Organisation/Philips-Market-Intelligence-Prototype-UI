@@ -15,6 +15,12 @@ export interface ChatSession {
   pinned_at: string | null;
   /** Groups are out of scope for now; typed so the UI can ignore them safely. */
   group_ids: string[];
+  /**
+   * A question in this chat is being answered right now, from any tab,
+   * device or page. Older servers omit it. Nothing announces when it turns
+   * false: re-read the sessions list while one is answering.
+   */
+  is_answering?: boolean;
 }
 
 export interface ChatSessionsResponse {
@@ -29,6 +35,9 @@ export interface ChatQueryPayload {
   query: string;
   chat_id?: string;
   data_sources?: string[];
+  /** This message's chat attachments (POST /chats/{chat_id}/attachments),
+   * at most 5. */
+  document_ids?: string[];
 }
 
 export interface ChatQueryResponse {
@@ -38,16 +47,53 @@ export interface ChatQueryResponse {
   data_sources: string[];
 }
 
+/** POST /query when the question was stopped (POST /query/{id}/stop). */
+export interface ChatStoppedResponse {
+  chat_id: string;
+  stopped: true;
+}
+
+export function isStoppedReply(
+  reply: ChatQueryResponse | ChatStoppedResponse
+): reply is ChatStoppedResponse {
+  return (reply as Partial<ChatStoppedResponse>).stopped === true;
+}
+
+/** POST /query/{request_id}/stop */
+export interface StopQueryResponse {
+  request_id: string;
+  /** not_running: nothing of this user's runs under that id (already answered, unknown, or another user's). */
+  status: 'stopped' | 'not_running';
+}
+
+/**
+ * POST /query's status when the chat is already answering another question
+ * (or the same X-Correlation-ID is still running). Nothing was saved.
+ */
+export const CHAT_BUSY_STATUS = 409;
+
+/** How a saved answer ended. Missing (older servers) means completed. */
+export type ChatMessageStatus = 'completed' | 'error' | 'stopped' | 'timeout';
+
 export interface ChatHistoryMessage {
   role: 'user' | 'assistant';
   content: string;
-  metadata: { sources?: ChatSource[] } | null;
+  metadata: {
+    sources?: ChatSource[];
+    error?: boolean;
+    stopped?: boolean;
+  } | null;
   created_at: string;
+  status?: ChatMessageStatus;
+  /** timeout | failed | content_filter | interrupted, else null. */
+  error_code?: string | null;
 }
 
 export interface ChatHistoryDetail {
   chat_id: string | null;
   title: string | null;
+  /** A question in this chat is still being answered (no answer row yet). */
+  pending?: boolean;
   messages: ChatHistoryMessage[];
 }
 
@@ -91,6 +137,40 @@ function detailToMessage(detail: unknown): string {
   return JSON.stringify(detail);
 }
 
+/**
+ * The user-facing message of an error body. FastAPI errors carry `detail`;
+ * the app's own errors carry `error_desc` as "SomeError : message", whose
+ * prefix is dropped. A text body (responseType 'text') is parsed first.
+ */
+function errorBodyMessage(data: unknown, fallback: string): string {
+  let body = data;
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return fallback;
+    }
+  }
+  if (!body || typeof body !== 'object') return fallback;
+  const { detail, error_desc } = body as {
+    detail?: unknown;
+    error_desc?: unknown;
+  };
+  if (detail !== undefined) return detailToMessage(detail);
+  if (typeof error_desc === 'string' && error_desc.trim()) {
+    return error_desc.replace(/^\s*\w+(Error|Exception)\s*:\s*/, '').trim();
+  }
+  return fallback;
+}
+
+function toApiError(error: unknown): unknown {
+  if (!isAPIError(error)) return error;
+  return new ApiError(
+    error.response?.status ?? 0,
+    errorBodyMessage(error.response?.data, error.message)
+  );
+}
+
 async function req<T>(
   method: Method,
   url: string,
@@ -105,16 +185,7 @@ async function req<T>(
     });
     return response.data;
   } catch (error) {
-    if (isAPIError(error)) {
-      const body = error.response?.data as { detail?: unknown } | undefined;
-      throw new ApiError(
-        error.response?.status ?? 0,
-        body?.detail !== undefined
-          ? detailToMessage(body.detail)
-          : error.message
-      );
-    }
-    throw error;
+    throw toApiError(error);
   }
 }
 
@@ -126,11 +197,16 @@ async function req<T>(
  * POST /query. Answers over ~20s are preceded by blank-line heartbeats, so
  * the raw body is parsed manually (leading whitespace tolerated), and a
  * 200 `{"error": "..."}` is treated as a failure rather than an answer.
+ *
+ * `requestId` is sent as X-Correlation-ID so the question can be stopped
+ * (chatApi.stopQuery); a stopped question resolves with `{stopped: true}`.
+ * A chat already answering another question fails with an ApiError of
+ * status CHAT_BUSY_STATUS (409), and nothing is saved.
  */
 export async function sendChatQuery(
   payload: ChatQueryPayload,
-  signal?: AbortSignal
-): Promise<ChatQueryResponse> {
+  options: { signal?: AbortSignal; requestId?: string } = {}
+): Promise<ChatQueryResponse | ChatStoppedResponse> {
   let raw: unknown;
   try {
     const response = await chatAxiosInstance.post('/query', payload, {
@@ -138,20 +214,14 @@ export async function sendChatQuery(
       // Keep the body as received so heartbeat whitespace can't trip the
       // default JSON transform before we've seen it.
       transformResponse: [(data: unknown) => data],
-      signal,
+      signal: options.signal,
+      headers: options.requestId
+        ? { 'X-Correlation-ID': options.requestId }
+        : undefined,
     });
     raw = response.data;
   } catch (error) {
-    if (isAPIError(error)) {
-      const body = error.response?.data as { detail?: unknown } | undefined;
-      throw new ApiError(
-        error.response?.status ?? 0,
-        body?.detail !== undefined
-          ? detailToMessage(body.detail)
-          : error.message
-      );
-    }
-    throw error;
+    throw toApiError(error);
   }
 
   const text =
@@ -175,12 +245,19 @@ export async function sendChatQuery(
         String((parsed as { error: unknown }).error) || 'Chat request failed.'
       );
     }
+    const chatId = (parsed as { chat_id?: unknown }).chat_id;
     if (
-      typeof (parsed as { chat_id?: unknown }).chat_id === 'string' &&
+      typeof chatId === 'string' &&
+      (parsed as { stopped?: unknown }).stopped === true
+    ) {
+      return { chat_id: chatId, stopped: true };
+    }
+    if (
+      typeof chatId === 'string' &&
       typeof (parsed as { answer?: unknown }).answer === 'string'
     ) {
       return {
-        chat_id: (parsed as { chat_id: string }).chat_id,
+        chat_id: chatId,
         answer: (parsed as { answer: string }).answer,
         sources: (parsed as { sources?: ChatSource[] }).sources ?? [],
         data_sources:
@@ -241,4 +318,11 @@ export const chatApi = {
     req<ChatArchiveResponse>('post', '/chat-history/archive', {
       data: { account_id: accountId, user_id: userId, chat_id: chatId },
     }),
+
+  /** Stops the signed-in user's question sent with X-Correlation-ID `requestId`. */
+  stopQuery: (requestId: string) =>
+    req<StopQueryResponse>(
+      'post',
+      `/query/${encodeURIComponent(requestId)}/stop`
+    ),
 };

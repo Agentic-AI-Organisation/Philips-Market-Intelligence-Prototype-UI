@@ -822,6 +822,79 @@ export function indexOfAccount(accountId: string): number {
   return accountIndex.get(accountId) ?? -1;
 }
 
+// ---------------------------------------------------------------------------
+// Custom ("additional") accounts — user-added accounts outside the CRM sync
+// (research-api /additional-accounts). Registered into ACCOUNTS so every
+// existing handler (account page, research, contacts, chat, documents) works
+// for them; whether one is *visible* is decided by ./accountScope.ts.
+// ---------------------------------------------------------------------------
+
+const customIds = new Set<string>();
+
+export function isCustomAccount(accountId: string): boolean {
+  return customIds.has(accountId);
+}
+
+/** Adds a custom account (profile generated like the synthetic accounts). */
+export function registerCustomAccount(input: {
+  account_id: string;
+  name: string;
+  city: string | null;
+  country: string | null;
+  website: string | null;
+}): ClientSummary {
+  const summary: ClientSummary = {
+    account_id: input.account_id,
+    hospital_name: input.name,
+    location: { city: input.city ?? '', country: input.country ?? '' },
+    website: input.website,
+    has_logo: false,
+  };
+  customIds.add(input.account_id);
+  accountIndex.set(input.account_id, ACCOUNTS.length);
+  ACCOUNTS.push(summary);
+  generatedById.set(input.account_id, {
+    account_id: input.account_id,
+    name: input.name,
+    city: input.city ?? '',
+    country: input.country ?? '',
+    type: 'Health System',
+  });
+  return summary;
+}
+
+/** Changes a custom account's details in place. */
+export function updateCustomAccount(
+  accountId: string,
+  fields: { name?: string; city?: string | null; country?: string | null; website?: string | null }
+): void {
+  const summary = findAccount(accountId);
+  if (!summary || !customIds.has(accountId)) return;
+  if (fields.name !== undefined) summary.hospital_name = fields.name;
+  if (fields.city !== undefined) summary.location = { ...summary.location, city: fields.city ?? '' };
+  if (fields.country !== undefined) summary.location = { ...summary.location, country: fields.country ?? '' };
+  if (fields.website !== undefined) summary.website = fields.website;
+  const seed = generatedById.get(accountId);
+  if (seed) {
+    seed.name = summary.hospital_name;
+    seed.city = fields.city !== undefined ? (fields.city ?? '') : seed.city;
+    seed.country = fields.country !== undefined ? (fields.country ?? '') : seed.country;
+  }
+  profileCache.delete(accountId);
+}
+
+/** Removes a custom account everywhere (ACCOUNTS keeps its order). */
+export function unregisterCustomAccount(accountId: string): void {
+  const i = accountIndex.get(accountId);
+  if (i === undefined || !customIds.has(accountId)) return;
+  ACCOUNTS.splice(i, 1);
+  accountIndex.clear();
+  ACCOUNTS.forEach((a, index) => accountIndex.set(a.account_id, index));
+  customIds.delete(accountId);
+  generatedById.delete(accountId);
+  profileCache.delete(accountId);
+}
+
 export function profileFor(accountId: string): AccountProfile | undefined {
   const named = namedById.get(accountId);
   if (named) return named;

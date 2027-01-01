@@ -11,6 +11,12 @@ export interface StandardSignal {
   is_active: boolean;
   created_at: string;
   updated_at: string;
+  /**
+   * Create/update responses only: set when the backend started generating
+   * this column for every account (a new column, or a changed prompt) — poll
+   * GET /signal-generation/{id}/status. Null/absent otherwise.
+   */
+  generation_job_id?: string | null;
 }
 
 export interface CreateStandardSignalPayload {

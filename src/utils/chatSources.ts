@@ -49,10 +49,11 @@ export function sourceDetail(source: ChatSource): string {
 // ---------------------------------------------------------------------------
 
 export type SourceGroup =
-  'notes' | 'external' | 'seismic' | 'internal' | 'other';
+  'documents' | 'notes' | 'external' | 'seismic' | 'internal' | 'other';
 
 /** Group order in a chip's hover card. */
 export const CARD_SOURCE_GROUPS: readonly SourceGroup[] = [
+  'documents',
   'notes',
   'external',
   'seismic',
@@ -65,11 +66,13 @@ export const LIST_SOURCE_GROUPS: readonly SourceGroup[] = [
   'external',
   'seismic',
   'internal',
+  'documents',
   'notes',
   'other',
 ];
 
 export const SOURCE_GROUP_LABEL: Record<SourceGroup, string> = {
+  documents: 'Your documents',
   notes: 'Your notes',
   external: 'External',
   seismic: 'Seismic',
@@ -85,6 +88,7 @@ export const SOURCE_GROUP_LABEL: Record<SourceGroup, string> = {
 export function sourceGroup(source: ChatSource): SourceGroup {
   const type = source.source_type;
   if (
+    type === 'documents' ||
     type === 'notes' ||
     type === 'external' ||
     type === 'seismic' ||
@@ -116,6 +120,22 @@ export function sourcesForToken(
     if (source) found.push(source);
   }
   return found;
+}
+
+/** A "page 4" / "pages 7-8" / "slide 3" / "sheet 2" part of a label. */
+const PAGE_LOCATION = /^(pages?|slides?|sheets?)\s+\d+(\s*[-–]\s*\d+)?$/i;
+
+/**
+ * A cited document's label without its page numbers:
+ * "Account document · pages 7-8" → "Account document". Other parts (such
+ * as a Word file's section heading) stay.
+ */
+export function withoutPageNumbers(label: string | null | undefined): string {
+  return (label ?? '')
+    .split(' · ')
+    .map((part) => part.trim())
+    .filter((part) => part && !PAGE_LOCATION.test(part))
+    .join(' · ');
 }
 
 /** "External - Inogen press release" → "Inogen press release". */

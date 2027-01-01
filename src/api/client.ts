@@ -16,6 +16,30 @@ export interface ResearchGroup {
   name: string;
 }
 
+// React Query cache key for api.groups() — global, static reference data
+// (same for every account), so it's both cacheable across every
+// ResearchInsights visit this session and safe to prefetch in the
+// background right after login (see main.tsx).
+export const RESEARCH_GROUPS_QUERY_KEY = ['researchGroups'] as const;
+
+// React Query cache key for every account the user can see (GET /accounts,
+// all pages) — shared app-wide (ClientContext, the Settings filters), so the
+// full list is fetched once.
+export const ALL_CLIENTS_QUERY_KEY = ['allClients'] as const;
+
+// fetchAllClients always resolves to an array (never the raw page envelope),
+// so list consumers can't hit `find/map of undefined`.
+export async function fetchAllClientsList(): Promise<ClientSummary[]> {
+  const list = await api.fetchAllClients();
+  return Array.isArray(list) ? list : [];
+}
+
+// React Query cache key for api.clientDetail(accountId) — read by the
+// Account page header and its access check alike.
+export function clientDetailQueryKey(accountId: string) {
+  return ['clientDetail', accountId] as const;
+}
+
 export interface RunState {
   last_run_timestamp: string | null;
   last_run_status: string | null;
@@ -62,6 +86,10 @@ export interface ClientSummary {
   location: ClientLocation;
   website?: string | null;
   has_logo?: boolean;
+  /** How this account got into the caller's view — 'territory', 'all',
+   * 'additional', or null for an admin's implicit default (no particular
+   * source). See the Accounts page's per-row source badge. */
+  source?: string | null;
 }
 
 // GET /accounts -> numbered page of accounts. `search` filters hospital
@@ -117,7 +145,8 @@ export interface ChatRequest {
 }
 
 export interface ChatCitation {
-  url: string;
+  /** null for document citations (they open through the API). */
+  url: string | null;
   date: string;
   source: string;
 }
@@ -131,7 +160,8 @@ export interface ChatSource {
   research_group: string;
   sub_requirement: string;
   recency: string;
-  /** "external", "seismic", "internal" or "notes" (older answers may omit it). */
+  /** "external", "seismic", "internal", "notes" or "documents" (older
+   * answers may omit it). */
   source_type?: string | null;
   /** Internal CRM / account-plan sources: which kinds of data, e.g.
    * ["Opportunities", "Contacts"]. Absent for every other source. */
@@ -140,6 +170,15 @@ export interface ChatSource {
   note_id?: string | null;
   account_id?: string | null;
   edited_at?: string | null;
+  /** Documents sources: which document (GET /documents/{id}/content). */
+  document_id?: string | null;
+  /** Documents sources: account document, organization document or chat
+   * attachment. */
+  scope?: 'account' | 'organization' | 'chat' | null;
+  /** Documents sources: where in the file, when known. */
+  page_from?: number | null;
+  page_to?: number | null;
+  section?: string | null;
 }
 
 export interface ChatResponse {
@@ -150,12 +189,17 @@ export interface ChatResponse {
 export interface ChatHistoryMessage {
   role: 'user' | 'assistant';
   content: string;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, unknown> | null;
   created_at: string;
+  /** completed | error | stopped | timeout; missing on older servers. */
+  status?: string;
+  error_code?: string | null;
 }
 
 export interface ChatHistoryResponse {
   chat_id: string | null;
+  /** A question in this chat is still being answered. */
+  pending?: boolean;
   messages: ChatHistoryMessage[];
 }
 
@@ -254,20 +298,30 @@ export async function request<T>(
   }
 }
 
+// The Accounts page's "Sort" control — name_asc/name_desc, else the
+// long-standing recency default (undefined/omitted).
+export type AccountSort = 'name_asc' | 'name_desc';
+
 export const api = {
   health: () => request<{ status: string }>('get', '/health'),
   // One numbered page of accounts (server-ordered by id). `search` filters
-  // hospital name server-side across the full account base. The payload is
-  // normalized so callers always see a valid page, never a shape mismatch.
+  // hospital name server-side across the full account base. sort/source are
+  // the "Sort"/"All Sources" controls — undefined means the long-standing
+  // defaults (recency, every source). The payload is normalized so callers
+  // always see a valid page, never a shape mismatch.
   accountsPage: async (args: {
     limit: number;
     offset: number;
     search?: string;
+    sort?: AccountSort;
+    source?: string;
   }): Promise<AccountsPage> => {
     const raw = await request<unknown>('get', '/accounts', {
       limit: args.limit,
       offset: args.offset,
       search: args.search || undefined,
+      sort: args.sort,
+      source: args.source,
     });
     const items = toClientList(raw);
     const total =

@@ -8,8 +8,9 @@ import {
   Sparkles,
   MessageCircle,
   Loader2,
-  Library,
   Bookmark,
+  Square,
+  CircleStop,
 } from 'lucide-react';
 import {
   useState,
@@ -21,28 +22,57 @@ import {
 } from 'react';
 import { useNavigate } from '~/prototype/router';
 
-import type { ChatQueryPayload } from '~/api/chat';
-import { type ChatSource, type ChatHistoryResponse } from '~/api/client';
+import {
+  CHAT_BUSY_STATUS,
+  chatApi,
+  isStoppedReply,
+  sendChatQuery,
+  type ChatQueryPayload,
+} from '~/api/chat';
+import {
+  ApiError,
+  type ChatSource,
+  type ChatHistoryMessage,
+  type ChatHistoryResponse,
+} from '~/api/client';
 import { promptsApi } from '~/api/prompts';
 import { useChatStore } from '~/context/ChatStoreContext';
 import { useClientContext } from '~/context/ClientContext';
 import type { ChatMessage } from '~/context/chatStore';
-import { chatAxiosInstance, isAPIError } from '~/utils/apiClient';
-import { mergeHistory } from '~/utils/chatHistory';
+import { chatAxiosInstance } from '~/utils/apiClient';
+import {
+  STOPPED_ANSWER_TEXT,
+  historyAnswered,
+  historyOutcome,
+  mergeHistory,
+} from '~/utils/chatHistory';
 import { generateSessionId, getUserId } from '~/utils/chatIdentity';
+import {
+  createRequestId,
+  forgetRequestId,
+  getRequestId,
+  rememberRequestId,
+} from '~/utils/chatRequestIds';
 
 import { ChatMarkdown } from './ChatMarkdown';
 import { PromptLibrary } from './PromptLibrary/PromptLibrary';
 import { SavePromptDialog } from './PromptLibrary/SavePromptDialog';
 import { UserAvatar } from './UserAvatar';
 import { Toaster } from './admin/Toasts';
+import { toast } from './admin/toast';
+import {
+  AttachButton,
+  AttachmentChips,
+  SentAttachments,
+} from './chat/ChatAttachments';
 import {
   ChatLimitBanner,
   ChatLimitDialog,
   ChatUsageIndicator,
 } from './chat/ChatLimitNotices';
 import { CopyResponseButton } from './chat/CopyResponseButton';
-import { SourcesBox } from './chat/SourcesBox';
+import { SourcesSheet, ViewSourcesButton } from './chat/SourcesPanel';
+import { useChatAttachments } from './chat/useChatAttachments';
 import { useChatLimit } from './chat/useChatLimit';
 
 interface QuickPrompt {
@@ -55,8 +85,29 @@ interface QuickPrompt {
 /** The greeting shown in an empty thread; it gets no Copy button. */
 const WELCOME_MESSAGE_ID = '1';
 
+/**
+ * A chat answering a question no call in this tab waits for (asked in
+ * another tab, or before a refresh): how often its history is re-read.
+ */
+const SERVER_PENDING_POLL_MS = 4000;
+
 function unescapeNewlines(text: string): string {
   return text.replace(/\\n/g, '\n');
+}
+
+function mapPanelHistory(messages: ChatHistoryMessage[]): ChatMessage[] {
+  return messages.map((msg, index) => ({
+    id: `history-${index}`,
+    text: unescapeNewlines(msg.content),
+    isUser: msg.role === 'user',
+    timestamp: new Date(msg.created_at),
+    sources:
+      msg.role === 'assistant'
+        ? (msg.metadata?.sources as ChatSource[] | undefined)
+        : undefined,
+    // error / timeout: error style; stopped: muted marker.
+    ...historyOutcome(msg),
+  }));
 }
 
 export function PanelChat() {
@@ -90,14 +141,22 @@ export function PanelChat() {
   useEffect(() => subscribe(bumpTick), [subscribe]);
   const isLoading =
     selectedAccountId !== null && pendingRequests.has(selectedAccountId);
+  /**
+   * This account's chat is answering a question no call in this tab waits
+   * for (its history said `pending`, or /query answered 409).
+   */
+  const [serverPending, setServerPending] = useState(false);
+  const isAnswering = isLoading || serverPending;
+  const [stopping, setStopping] = useState(false);
 
   // Per-chat message limit (src/utils/chatLimit.ts), shared with Chat
   // Assistant: at the limit this chat stops taking messages.
   const userMessageCount = messages.filter((m) => m.isUser).length;
-  const chatLimit = useChatLimit(
-    (selectedAccountId && chatIds.get(selectedAccountId)) || null,
-    userMessageCount
-  );
+  const panelChatId =
+    (selectedAccountId && chatIds.get(selectedAccountId)) || null;
+  const chatLimit = useChatLimit(panelChatId, userMessageCount);
+  // Files attached in this window's chat box, for the chat on screen.
+  const attachments = useChatAttachments(panelChatId);
 
   // A completion that ran on an unmounted instance (send on A, switch away,
   // response lands while B is mounted) can only persist to the shared
@@ -117,6 +176,9 @@ export function PanelChat() {
   const [showPrompts, setShowPrompts] = useState(true);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [saveText, setSaveText] = useState<string | null>(null);
+  // Sources of one answer, shown in the side panel; null = closed.
+  const [panelSources, setPanelSources] = useState<ChatSource[] | null>(null);
+  const closeSources = useCallback(() => setPanelSources(null), []);
   const [quickPrompts, setQuickPrompts] = useState<QuickPrompt[]>([]);
   const [promptsLoading, setPromptsLoading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -177,6 +239,7 @@ export function PanelChat() {
     const signal = abortControllerRef.current.signal;
 
     setIsHistoryLoading(true);
+    setServerPending(false);
     // Unsent drafts belong to the account they were typed on — never carry
     // one into another account's box (wrong-account sends).
     setInputValue('');
@@ -225,19 +288,16 @@ export function PanelChat() {
           chatIds.set(selectedAccountId, data.chat_id);
         }
 
+        const pending =
+          data.pending === true && !pendingRequests.has(effectAccountId);
+        setServerPending(pending);
+        if (data.chat_id && !pending && !pendingRequests.has(effectAccountId)) {
+          // Left from a question that has ended: nothing to stop any more.
+          forgetRequestId(data.chat_id);
+        }
+
         if (data.messages && data.messages.length > 0) {
-          const mappedMessages: ChatMessage[] = data.messages.map(
-            (msg, index) => ({
-              id: `history-${index}`,
-              text: unescapeNewlines(msg.content),
-              isUser: msg.role === 'user',
-              timestamp: new Date(msg.created_at),
-              sources:
-                msg.role === 'assistant'
-                  ? (msg.metadata?.sources as ChatSource[])
-                  : undefined,
-            })
-          );
+          const mappedMessages = mapPanelHistory(data.messages);
 
           const localKnown = messageCache.get(selectedAccountId) ?? [];
           // Union, never overwrite: server rows first, then anything we
@@ -302,6 +362,72 @@ export function PanelChat() {
     newChatAccounts,
   ]);
 
+  /**
+   * Re-reads the account's current chat and shows it as the server holds it.
+   * With `question` (after a failed or stopped /query), only when the server
+   * holds an answer row for it; otherwise the local view stays.
+   */
+  const reloadPanelHistory = useCallback(
+    async (accountId: string, question?: string) => {
+      const chatId = chatIds.get(accountId);
+      try {
+        const { data } = await chatAxiosInstance.get<ChatHistoryResponse>(
+          CHAT_HISTORY_PATH,
+          {
+            params: {
+              account_id: accountId,
+              user_id: getUserId(),
+              chat_id: chatId,
+            },
+          }
+        );
+        // Another account (or a new chat) is on screen now.
+        if (
+          selectedAccountIdRef.current !== accountId ||
+          chatIds.get(accountId) !== chatId
+        ) {
+          return;
+        }
+        const ownCall = pendingRequests.has(accountId);
+        const pending = data.pending === true && !ownCall;
+        setServerPending(pending);
+        if (!data.chat_id) return;
+        if (!pending && !ownCall) forgetRequestId(data.chat_id);
+        if (
+          !pending &&
+          question !== undefined &&
+          !historyAnswered(data.messages, question)
+        ) {
+          return;
+        }
+        const mapped = mapPanelHistory(data.messages);
+        if (mapped.length === 0) return;
+        setMessages(mapped);
+        messageCache.set(accountId, mapped);
+      } catch {
+        // Best effort: keep what the window shows.
+      }
+    },
+    [chatIds, messageCache, pendingRequests]
+  );
+
+  // Answering elsewhere: re-read the chat until its answer lands. Only
+  // while the window is open; a reopened window picks it up again.
+  useEffect(() => {
+    if (!serverPending || isLoading || !isOpen || !selectedAccountId) return;
+    const accountId = selectedAccountId;
+    const timer = window.setInterval(
+      () => void reloadPanelHistory(accountId),
+      SERVER_PENDING_POLL_MS
+    );
+    return () => window.clearInterval(timer);
+  }, [serverPending, isLoading, isOpen, selectedAccountId, reloadPanelHistory]);
+
+  // The question ended: the Stop spinner goes with it.
+  useEffect(() => {
+    if (!isAnswering) setStopping(false);
+  }, [isAnswering]);
+
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, []);
@@ -320,10 +446,15 @@ export function PanelChat() {
     if (
       !text.trim() ||
       !selectedAccountId ||
-      isLoading ||
+      isAnswering ||
       pendingRequests.has(selectedAccountId) ||
       isHistoryLoading
     ) {
+      return;
+    }
+    // Attached files must be read (or removed, if they failed) first.
+    if (attachments.blockedReason) {
+      toast.warning(attachments.blockedReason);
       return;
     }
 
@@ -338,12 +469,23 @@ export function PanelChat() {
       chatLimit.showNewChatOptions();
       return;
     }
+    // This message's files: sent with it, and the chips cleared.
+    const sentDocs = attachments.take(requestChatId);
 
     const userMessage: ChatMessage = {
       id: Date.now().toString(),
       text: text.trim(),
       isUser: true,
       timestamp: new Date(),
+      ...(sentDocs.length > 0
+        ? {
+            attachments: sentDocs.map((d) => ({
+              id: d.id,
+              name: d.name,
+              file_name: d.file_name,
+            })),
+          }
+        : {}),
     };
 
     setMessages((prev) => {
@@ -363,6 +505,23 @@ export function PanelChat() {
     const pending = pendingMessages.get(requestAccountId) ?? [];
     pendingMessages.set(requestAccountId, [...pending, userMessage]);
 
+    // A fresh id per question names it for Stop; kept in sessionStorage so
+    // Stop still works after a refresh, and forgotten when the call ends.
+    const requestId = createRequestId();
+    const previousRequestId = getRequestId(requestChatId);
+    rememberRequestId(requestChatId, requestId);
+
+    /** Adds a reply row, on screen only if this account is still shown. */
+    const addReply = (reply: ChatMessage) => {
+      const cached = messageCache.get(requestAccountId) ?? [];
+      messageCache.set(requestAccountId, [...cached, reply]);
+      // An instance that has unmounted (account switch) can't render: the
+      // mounted one folds the cached row in via notify (finally notifies).
+      if (requestAccountId === selectedAccountIdRef.current) {
+        setMessages((prev) => [...prev, reply]);
+      }
+    };
+
     try {
       const payload: ChatQueryPayload = {
         account_id: requestAccountId || '',
@@ -370,56 +529,76 @@ export function PanelChat() {
         user_id: getUserId(),
         session_id: requestSessionId,
         chat_id: requestChatId,
+        ...(sentDocs.length > 0
+          ? { document_ids: sentDocs.map((d) => d.id) }
+          : {}),
       };
-      const response = await chatAxiosInstance.post('/query', payload);
+      // Parses heartbeats, the stopped reply and 409s for us.
+      const result = await sendChatQuery(payload, { requestId });
 
-      const data = response.data;
-
-      const botMessage: ChatMessage = {
-        id: (Date.now() + 1).toString(),
-        text: unescapeNewlines(data.answer),
-        isUser: false,
-        timestamp: new Date(),
-        sources: data.sources,
-      };
-
-      if (requestAccountId !== selectedAccountIdRef.current) {
-        const cachedForBot = messageCache.get(requestAccountId) ?? [];
-        messageCache.set(requestAccountId, [...cachedForBot, botMessage]);
-        // No setMessages here: this instance may be unmounted (account
-        // switch) — the mounted instance folds this row in via the
-        // notify-driven merge below (finally notifies).
+      if (isStoppedReply(result)) {
+        // Stopped: a muted marker under the question, not an error.
+        addReply({
+          id: (Date.now() + 1).toString(),
+          text: STOPPED_ANSWER_TEXT,
+          isUser: false,
+          timestamp: new Date(),
+          stopped: true,
+        });
         return;
       }
 
-      const cachedForBot = messageCache.get(requestAccountId) ?? [];
-      messageCache.set(requestAccountId, [...cachedForBot, botMessage]);
-      setMessages((prev) => [...prev, botMessage]);
-    } catch (error) {
-      console.error('API Error:', error);
-      const message = isAPIError(error)
-        ? ((error.response?.data as { detail?: string } | undefined)?.detail ??
-          error.message)
-        : error instanceof Error
-          ? error.message
-          : 'Failed to get response. Please try again.';
-      const errorMessage: ChatMessage = {
+      addReply({
         id: (Date.now() + 1).toString(),
-        text: message,
+        text: unescapeNewlines(result.answer),
+        isUser: false,
+        timestamp: new Date(),
+        sources: result.sources,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === CHAT_BUSY_STATUS) {
+        // 409: this chat is answering another question (another tab or
+        // device). Nothing was saved: take the question back out, give the
+        // text back, and show the chat as answering until that answer lands.
+        if (previousRequestId) {
+          rememberRequestId(requestChatId, previousRequestId);
+        }
+        const cached = messageCache.get(requestAccountId) ?? [];
+        messageCache.set(
+          requestAccountId,
+          cached.filter((m) => m.id !== userMessage.id)
+        );
+        if (requestAccountId === selectedAccountIdRef.current) {
+          setMessages((prev) => prev.filter((m) => m.id !== userMessage.id));
+          setInputValue((current) => (current.trim() ? current : text.trim()));
+          setServerPending(true);
+          toast.warning('This chat is still answering', {
+            description:
+              'Wait for the answer, or stop it, before asking another question.',
+          });
+        }
+        return;
+      }
+      console.error('API Error:', error);
+      // The files weren't used: put them back so the question can be retried.
+      attachments.restore(requestChatId, sentDocs);
+      addReply({
+        id: (Date.now() + 1).toString(),
+        text:
+          error instanceof Error && error.message
+            ? error.message
+            : 'Failed to get response. Please try again.',
         isUser: false,
         timestamp: new Date(),
         error: true,
-      };
-      if (requestAccountId !== selectedAccountIdRef.current) {
-        const cachedForErr = messageCache.get(requestAccountId) ?? [];
-        messageCache.set(requestAccountId, [...cachedForErr, errorMessage]);
-        // Same as above: the mounted instance picks this up via notify.
-        return;
+      });
+      // The server usually saved the question with the reason (e.g. "took
+      // too long"): show that, as a refresh would.
+      if (requestAccountId === selectedAccountIdRef.current) {
+        void reloadPanelHistory(requestAccountId, text.trim());
       }
-      const cachedForErr = messageCache.get(requestAccountId) ?? [];
-      messageCache.set(requestAccountId, [...cachedForErr, errorMessage]);
-      setMessages((prev) => [...prev, errorMessage]);
     } finally {
+      forgetRequestId(requestChatId, requestId);
       pendingRequests.delete(requestAccountId);
       const pendingList = pendingMessages.get(requestAccountId);
       if (pendingList) {
@@ -442,9 +621,62 @@ export function PanelChat() {
   const canSend =
     Boolean(inputValue.trim()) &&
     Boolean(selectedAccountId) &&
-    !isLoading &&
+    !isAnswering &&
     !isHistoryLoading &&
-    !blockedByLimit;
+    !blockedByLimit &&
+    !attachments.blockedReason;
+
+  /** Attach button: uploads to this window's chat for the account. */
+  const attachFiles = (files: File[]) => {
+    if (!selectedAccountId || blockedByLimit) return;
+    let chatId = chatIds.get(selectedAccountId);
+    if (!chatId) {
+      chatId = crypto.randomUUID();
+      chatIds.set(selectedAccountId, chatId);
+      notify();
+    }
+    attachments.add(
+      {
+        chatId,
+        // account_id only while the chat has no messages yet.
+        accountId: userMessageCount === 0 ? selectedAccountId : undefined,
+      },
+      files
+    );
+  };
+
+  // Stop replaces Send while answering, for a question this tab sent (it
+  // holds the request id, kept across a refresh). panelChatId is above.
+  const canStop = isAnswering && getRequestId(panelChatId) !== null;
+
+  /**
+   * Stop: POST /query/{request_id}/stop. A waiting call resolves with
+   * `{stopped: true}` (handleSend adds the marker); with none (e.g. after a
+   * refresh), the chat is re-read, which shows it.
+   */
+  const handleStop = async () => {
+    if (!selectedAccountId || !panelChatId) return;
+    const requestId = getRequestId(panelChatId);
+    if (!requestId) return;
+    const accountId = selectedAccountId;
+    setStopping(true);
+    let keepStopping = false;
+    try {
+      const res = await chatApi.stopQuery(requestId);
+      if (pendingRequests.has(accountId)) {
+        keepStopping = res.status === 'stopped';
+        return;
+      }
+      forgetRequestId(panelChatId, requestId);
+      void reloadPanelHistory(accountId);
+    } catch (error) {
+      toast.error('Could not stop the answer', {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      if (!keepStopping) setStopping(false);
+    }
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -475,6 +707,7 @@ export function PanelChat() {
     pendingRequests.delete(accountId);
     notify();
 
+    setServerPending(false);
     setInputValue('');
     setMessages([
       {
@@ -545,7 +778,7 @@ export function PanelChat() {
       <div
         className={`fixed bottom-0 right-0 z-50 flex flex-col rounded-t-2xl border border-gray-200 bg-white shadow-2xl transition-all duration-300 ${
           isOpen
-            ? 'h-[min(600px,calc(100vh-56px))] w-[420px] translate-y-0 opacity-100'
+            ? 'h-[73vh] w-[max(350px,25vw)] translate-y-0 opacity-100'
             : 'h-0 w-0 translate-y-4 opacity-0'
         }`}
       >
@@ -595,11 +828,22 @@ export function PanelChat() {
           {/* Messages */}
           <div className="space-y-4 p-4">
             {messages.map((message) => {
-              const hasSources =
-                !message.isUser &&
-                message.sources &&
-                message.sources.length > 0;
-
+              if (!message.isUser && message.stopped) {
+                // A stopped answer: a muted marker, not an error, with no
+                // Copy or Sources.
+                return (
+                  <div
+                    key={message.id}
+                    className="flex justify-start pl-10"
+                    data-testid="stopped-answer"
+                  >
+                    <p className="inline-flex items-center gap-1.5 text-xs italic text-gray-500">
+                      <CircleStop className="h-3.5 w-3.5" aria-hidden="true" />
+                      {message.text}
+                    </p>
+                  </div>
+                );
+              }
               return (
                 <Fragment key={message.id}>
                   <div
@@ -611,21 +855,14 @@ export function PanelChat() {
                       </div>
                     )}
 
-                    {message.isUser && (
-                      <button
-                        type="button"
-                        onClick={() => setSaveText(message.text)}
-                        title="Save question as prompt"
-                        aria-label="Save question as prompt"
-                        className="mr-1 self-center rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-gray-100 hover:text-brand-600"
-                      >
-                        <Bookmark className="h-4 w-4" />
-                      </button>
-                    )}
-                    {/* Answer and its Sources share one column (as in Chat
-                        Assistant), so the Sources box is never wider than
-                        the response and both edges line up. */}
-                    <div className="flex min-w-0 max-w-[80%] flex-col gap-2">
+                    {/* Message and its actions share one column (as in Chat
+                        Assistant), so the actions line up with the bubble:
+                        under a question on the right, an answer on the left. */}
+                    <div
+                      className={`flex min-w-0 max-w-[80%] flex-col gap-1 ${
+                        message.isUser ? 'items-end' : ''
+                      }`}
+                    >
                       <div
                         className={`min-w-0 rounded-2xl px-4 py-3 ${
                           message.isUser
@@ -636,9 +873,14 @@ export function PanelChat() {
                         }`}
                       >
                         {message.isUser ? (
-                          <p className="text-sm leading-relaxed">
-                            {message.text}
-                          </p>
+                          <>
+                            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                              {message.text}
+                            </p>
+                            <SentAttachments
+                              attachments={message.attachments}
+                            />
+                          </>
                         ) : (
                           <ChatMarkdown
                             content={message.text}
@@ -646,16 +888,47 @@ export function PanelChat() {
                           />
                         )}
                       </div>
-                      {hasSources && message.sources && (
-                        <SourcesBox sources={message.sources} />
+                      {/* Under a question: Save, then Copy. */}
+                      {message.isUser && (
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setSaveText(message.text)}
+                            title="Save question as prompt"
+                            aria-label="Save question as prompt"
+                            className="inline-flex items-center rounded-lg px-1.5 py-1 text-xs text-slate-400 transition-colors hover:bg-white hover:text-brand-600 hover:shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500"
+                          >
+                            <Bookmark
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                          </button>
+                          <CopyResponseButton
+                            text={message.text}
+                            kind="question"
+                          />
+                        </div>
                       )}
-                      {/* Copy sits last, under Sources, so it ends the reply. */}
+                      {/* Under an answer: Copy, then Sources (book icon) —
+                          same as Chat Assistant; Sources opens the side
+                          panel listing every source of this answer. */}
                       {!message.isUser &&
                         !message.error &&
                         message.id !== WELCOME_MESSAGE_ID &&
                         message.text.trim() && (
-                          <div className="flex">
-                            <CopyResponseButton text={message.text} />
+                          <div className="flex items-center gap-0.5">
+                            <CopyResponseButton
+                              text={message.text}
+                              sources={message.sources}
+                            />
+                            {message.sources && message.sources.length > 0 && (
+                              <ViewSourcesButton
+                                count={message.sources.length}
+                                onClick={() =>
+                                  setPanelSources(message.sources ?? null)
+                                }
+                              />
+                            )}
                           </div>
                         )}
                     </div>
@@ -692,8 +965,8 @@ export function PanelChat() {
               </div>
             )}
 
-            {/* Loading indicator */}
-            {isLoading && (
+            {/* Loading indicator (also for a question answering elsewhere) */}
+            {isAnswering && (
               <div className="flex justify-start">
                 <div className="mr-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-100">
                   <Bot className="h-5 w-5 text-brand-600" />
@@ -710,7 +983,7 @@ export function PanelChat() {
 
             {/* Predefined prompt chips */}
             {showPrompts &&
-              !isLoading &&
+              !isAnswering &&
               (promptsLoading || quickPrompts.length > 0) && (
                 <div className="flex flex-col items-start gap-3 pl-10">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-gray-500">
@@ -756,17 +1029,18 @@ export function PanelChat() {
           {/* "Running low", or — once this chat is full — the limit
               message with a way to start a new chat. */}
           <ChatLimitBanner limit={chatLimit} className="mb-3" />
+          <AttachmentChips attachments={attachments} className="mb-2" />
           <div className="flex items-end gap-2 rounded-2xl border border-gray-200 bg-white p-2 shadow-xs transition-all focus-within:border-brand-400 focus-within:shadow-md focus-within:ring-2 focus-within:ring-brand-100">
-            {/* A full chat takes no more messages, so no saved prompts either. */}
-            <button
-              onClick={() => setLibraryOpen(true)}
+            {/* "+" menu: Add files and the Prompt library. A full chat takes
+                no more messages, so neither files nor saved prompts. */}
+            <AttachButton
+              attachments={attachments}
+              onPick={attachFiles}
+              onOpenLibrary={() => setLibraryOpen(true)}
               disabled={blockedByLimit}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600 transition-all hover:bg-brand-100 hover:shadow-xs disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-brand-50 disabled:hover:shadow-none"
-              title="Prompt library"
-              aria-label="Open prompt library"
-            >
-              <Library className="h-5 w-5" />
-            </button>
+              filesDisabled={!selectedAccountId || isHistoryLoading}
+              className="mb-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+            />
             <textarea
               ref={inputRef}
               value={inputValue}
@@ -791,21 +1065,40 @@ export function PanelChat() {
                 target.style.height = Math.min(target.scrollHeight, 100) + 'px';
               }}
             />
-            <button
-              onClick={() => handleSend(inputValue)}
-              disabled={!canSend}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-all ${
-                canSend
-                  ? 'bg-brand-600 text-white shadow-xs hover:bg-brand-700 hover:shadow-md active:scale-95'
-                  : 'bg-gray-100 text-gray-400'
-              } disabled:cursor-not-allowed disabled:opacity-50`}
-            >
-              {isLoading ? (
-                <Loader2 className="h-5 w-5 animate-spin" />
-              ) : (
-                <Send className="h-5 w-5" />
-              )}
-            </button>
+            {canStop ? (
+              <button
+                type="button"
+                onClick={() => void handleStop()}
+                disabled={stopping}
+                aria-label={stopping ? 'Stopping answer' : 'Stop answer'}
+                title="Stop answer"
+                className="mb-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-600 text-white shadow-xs transition-all hover:bg-brand-700 active:scale-95 disabled:cursor-wait disabled:opacity-70"
+              >
+                {stopping ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Square className="h-3 w-3 fill-current" />
+                )}
+              </button>
+            ) : (
+              <button
+                onClick={() => handleSend(inputValue)}
+                disabled={!canSend}
+                aria-label="Send message"
+                title={attachments.blockedReason ?? undefined}
+                className={`mb-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-all ${
+                  canSend
+                    ? 'bg-brand-600 text-white shadow-xs hover:bg-brand-700 hover:shadow-md active:scale-95'
+                    : 'bg-gray-100 text-gray-400'
+                } disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                {isAnswering ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+              </button>
+            )}
           </div>
           <p className="mt-2 text-center text-[10px] text-gray-400">
             AI can make mistakes. Verify important information.
@@ -826,6 +1119,9 @@ export function PanelChat() {
         <SavePromptDialog text={saveText} onClose={() => setSaveText(null)} />
       )}
       <ChatLimitDialog limit={chatLimit} onStartNewChat={startNewChat} />
+      {/* Portalled above the panel and its click-outside layer, so clicks in
+          it never close the chat. */}
+      <SourcesSheet sources={panelSources} onClose={closeSources} />
       <Toaster />
     </>
   );

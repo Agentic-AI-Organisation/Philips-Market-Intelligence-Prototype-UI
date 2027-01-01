@@ -1,46 +1,46 @@
-import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 
 import {
   DEFAULT_UPLOAD_RULES,
   documentsApi,
   type UploadRules,
 } from '~/api/documents';
+import { queryClient } from '~/queryClient';
 
-let cached: Promise<UploadRules> | null = null;
+const UPLOAD_RULES_QUERY_KEY = ['uploadRules'] as const;
+
+// Rules only change with a backend deploy: loaded once per session.
+const uploadRulesQuery = {
+  queryKey: UPLOAD_RULES_QUERY_KEY,
+  queryFn: async (): Promise<UploadRules> => ({
+    ...DEFAULT_UPLOAD_RULES,
+    ...(await documentsApi.getUploadRules()),
+  }),
+  staleTime: Infinity,
+  retry: false,
+};
 
 /**
  * GET /documents/upload-rules, loaded once when the upload panel first opens
  * and shared afterwards. If it can't be loaded (e.g. a research-api without
  * the endpoint), the documented defaults are used and the next open tries
- * again. The server checks every upload either way.
+ * again (a failure is never cached as the rules). The server checks every
+ * upload either way.
  */
 export function loadUploadRules(): Promise<UploadRules> {
-  cached ??= documentsApi
-    .getUploadRules()
-    .then((rules) => ({ ...DEFAULT_UPLOAD_RULES, ...rules }))
-    .catch(() => {
-      cached = null;
-      return DEFAULT_UPLOAD_RULES;
-    });
-  return cached;
+  return queryClient
+    .fetchQuery(uploadRulesQuery)
+    .catch(() => DEFAULT_UPLOAD_RULES);
 }
 
 /** Forgets the loaded rules (tests). */
 export function resetUploadRules() {
-  cached = null;
+  queryClient.removeQueries({ queryKey: UPLOAD_RULES_QUERY_KEY });
 }
 
-/** The upload rules; null while they load. */
+/** The upload rules; null while they load (defaults if they can't be). */
 export function useUploadRules(): UploadRules | null {
-  const [rules, setRules] = useState<UploadRules | null>(null);
-  useEffect(() => {
-    let active = true;
-    void loadUploadRules().then((r) => {
-      if (active) setRules(r);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-  return rules;
+  const query = useQuery(uploadRulesQuery, queryClient);
+  if (query.data) return query.data;
+  return query.isError ? DEFAULT_UPLOAD_RULES : null;
 }

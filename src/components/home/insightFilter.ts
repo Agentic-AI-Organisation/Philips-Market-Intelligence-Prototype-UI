@@ -16,14 +16,23 @@ const MAX_PAGES = 50;
 
 /** Every insight sent to the user, paged through at the endpoint's max. */
 export async function fetchAllInsights(
-  service: InsightsService
+  service: InsightsService,
+  /**
+   * Only insights sent at or after this time (epoch ms). Pages come newest
+   * first, so loading stops at the first page reaching past it.
+   */
+  sentSinceMs?: number
 ): Promise<InsightItem[]> {
   const all: InsightItem[] = [];
   const limit = service.maxLimit;
+  const inWindow = (item: InsightItem) =>
+    sentSinceMs === undefined || Date.parse(item.sent_at) >= sentSinceMs;
   for (let offset = 0, guard = 0; guard < MAX_PAGES; guard++) {
     const res = await service.list({ limit, offset, sort: 'desc' });
-    all.push(...res.items);
-    if (res.items.length === 0 || all.length >= res.total) break;
+    const kept = res.items.filter(inWindow);
+    all.push(...kept);
+    if (kept.length < res.items.length) break;
+    if (res.items.length === 0 || offset + res.items.length >= res.total) break;
     offset += res.items.length;
   }
   return all;
@@ -63,13 +72,21 @@ export interface InsightMatch {
   sentSinceMs?: number;
 }
 
-/** Home "sent within" filter: '' = all time, else a number of days. */
+/** Home shows insights sent in the last 30 days only. */
+export const HOME_INSIGHT_MAX_DAYS = 30;
+
+/**
+ * Home "sent within" filter, in days. Home shows at most the last 30 days,
+ * so there is no "All time" and 30 is the default.
+ */
 export const INSIGHT_PERIOD_OPTIONS = [
-  ['', 'All time'],
   ['7', 'Last 7 days'],
+  ['14', 'Last 14 days'],
   ['30', 'Last 30 days'],
-  ['90', 'Last 90 days'],
 ] as const;
+
+/** Home's default (and widest) period: the last 30 days. */
+export const HOME_INSIGHT_PERIOD_DEFAULT = String(HOME_INSIGHT_MAX_DAYS);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

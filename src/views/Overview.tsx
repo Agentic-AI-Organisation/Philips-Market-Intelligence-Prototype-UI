@@ -1,22 +1,23 @@
-import { useEffect, useState } from 'react';
-
-import { api, type ResearchGroup } from '~/api/client';
+import {
+  api,
+  RESEARCH_GROUPS_QUERY_KEY,
+  type ResearchGroup,
+} from '~/api/client';
 import { useClientContext } from '~/context/ClientContext';
+import { useCachedQuery } from '~/utils/useCachedQuery';
 
 // Page disabled for now — flip this to true to bring it back.
 const OVERVIEW_ENABLED: boolean = false;
 
 export function Overview() {
   const { selectedAccountId, selectedAccountName } = useClientContext();
-  const [groups, setGroups] = useState<ResearchGroup[] | undefined>(undefined);
-
-  useEffect(() => {
-    if (!OVERVIEW_ENABLED) return;
-    api
-      .groups()
-      .then(setGroups)
-      .catch(() => setGroups([]));
-  }, []);
+  // Same cached research groups as the Account page.
+  const { data, error } = useCachedQuery<ResearchGroup[]>({
+    queryKey: RESEARCH_GROUPS_QUERY_KEY,
+    queryFn: () => api.groups(),
+    enabled: OVERVIEW_ENABLED,
+  });
+  const groups = data ?? (error ? [] : undefined);
 
   if (!OVERVIEW_ENABLED) return null;
 

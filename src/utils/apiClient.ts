@@ -16,6 +16,7 @@ export interface MockRequestConfig {
   responseType?: string;
   transformResponse?: unknown;
   signal?: AbortSignal;
+  headers?: Record<string, string>;
   /** Called with 100% once the mock has "received" the body (uploads). */
   onUploadProgress?: (event: { loaded: number; total?: number }) => void;
 }
@@ -62,6 +63,7 @@ function createMockInstance(service: MockService) {
       params: config.params ?? {},
       data: config.data,
       signal: config.signal,
+      headers: config.headers,
     });
     if (result.status >= 400) {
       throw new MockAPIError(

@@ -1,13 +1,21 @@
 /**
  * Loading state of an Account page tab: a circular progress indicator with
  * a label, centered in the tab's content area until its data arrives.
+ * `className` replaces the default height, e.g. for an overlay that fills
+ * its parent instead.
  */
-export function CenteredLoading({ label }: { label: string }) {
+export function CenteredLoading({
+  label,
+  className = 'min-h-[45vh]',
+}: {
+  label: string;
+  className?: string;
+}) {
   return (
     <div
       role="status"
       aria-live="polite"
-      className="flex min-h-[45vh] flex-col items-center justify-center gap-3"
+      className={`flex flex-col items-center justify-center gap-3 ${className}`}
     >
       <svg
         aria-hidden="true"

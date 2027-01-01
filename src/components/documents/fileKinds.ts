@@ -11,12 +11,9 @@ export type FileKind =
 
 const EXTENSION_KIND: Record<(typeof DOCUMENT_EXTENSIONS)[number], FileKind> = {
   pdf: 'pdf',
-  doc: 'word',
   docx: 'word',
-  xls: 'excel',
   xlsx: 'excel',
   csv: 'excel',
-  ppt: 'powerpoint',
   pptx: 'powerpoint',
   txt: 'text',
   md: 'text',
@@ -31,12 +28,9 @@ export const EXTENSION_MIME: Record<
   string
 > = {
   pdf: 'application/pdf',
-  doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  xls: 'application/vnd.ms-excel',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   csv: 'text/csv',
-  ppt: 'application/vnd.ms-powerpoint',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   txt: 'text/plain',
   md: 'text/markdown',
@@ -51,6 +45,11 @@ export const EXTENSION_MIME: Record<
  */
 export function acceptAttribute(rules: UploadRules): string {
   return [...rules.allowed_extensions, '.zip'].join(',');
+}
+
+/** For a chat's attach button: the server's allowed types, no zip. */
+export function chatAcceptAttribute(rules: UploadRules): string {
+  return rules.allowed_extensions.join(',');
 }
 
 export const SUPPORTED_TYPES_LABEL =

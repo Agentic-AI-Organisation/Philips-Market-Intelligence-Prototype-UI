@@ -3,14 +3,29 @@ import { useState } from 'react';
 import { ModelConfigTab } from '~/components/admin/ModelConfigTab';
 import { RunHistoryTab } from '~/components/admin/RunHistoryTab';
 import { SchedulesTab } from '~/components/admin/SchedulesTab';
+import { SourceDomainsTab } from '~/components/admin/SourceDomainsTab';
 
-const TABS = [
+const TABS: readonly { id: TabId; label: string; disabled?: boolean }[] = [
   { id: 'schedules', label: 'Schedules' },
   { id: 'model-config', label: 'Model config' },
   { id: 'run-history', label: 'Run history' },
-] as const;
+  // Per account and research area: websites the research agent searches
+  // first (acc_int.admin only — checked inside the tab). Disabled until the
+  // backend (/research-source-domains, research-api feat/crud-ops-domain)
+  // is deployed — remove `disabled` to turn it on.
+  { id: 'source-domains', label: 'Source domains', disabled: true },
+  // Where users will configure their own research areas (the areas shown
+  // under an account's Intelligence tab). Disabled until the
+  // backend for it is ready; no panel is rendered for it yet.
+  { id: 'research-areas', label: 'Research Areas', disabled: true },
+];
 
-type TabId = (typeof TABS)[number]['id'];
+type TabId =
+  | 'schedules'
+  | 'model-config'
+  | 'run-history'
+  | 'source-domains'
+  | 'research-areas';
 
 export function ResearchScheduling() {
   const [tab, setTab] = useState<TabId>('schedules');
@@ -29,12 +44,16 @@ export function ResearchScheduling() {
             role="tab"
             id={`tab-${t.id}`}
             aria-selected={tab === t.id}
-            aria-controls={`panel-${t.id}`}
+            aria-controls={t.disabled ? undefined : `panel-${t.id}`}
+            disabled={t.disabled}
+            title={t.disabled ? 'Coming soon' : undefined}
             onClick={() => setTab(t.id)}
             className={`rounded-lg px-3.5 py-2 text-sm font-medium whitespace-nowrap transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500 ${
-              tab === t.id
-                ? 'bg-brand-600 text-white'
-                : 'text-gray-600 hover:bg-gray-100'
+              t.disabled
+                ? 'cursor-not-allowed text-gray-400'
+                : tab === t.id
+                  ? 'bg-brand-600 text-white'
+                  : 'text-gray-600 hover:bg-gray-100'
             }`}
           >
             {t.label}
@@ -53,6 +72,7 @@ export function ResearchScheduling() {
         {tab === 'schedules' && <SchedulesTab />}
         {tab === 'model-config' && <ModelConfigTab />}
         {tab === 'run-history' && <RunHistoryTab />}
+        {tab === 'source-domains' && <SourceDomainsTab />}
       </div>
     </div>
   );

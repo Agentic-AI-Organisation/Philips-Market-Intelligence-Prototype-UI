@@ -1,4 +1,4 @@
-import { Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { FileCog, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { toast } from '~/components/admin/toast';
@@ -15,7 +15,7 @@ import { UserAvatar } from './UserAvatar';
 // the admin-only Settings sections can be demoed both ways.
 export function Topbar() {
   const account = useAccount();
-  const { isAdmin, setIsAdmin } = useRole();
+  const { isAdmin, setIsAdmin, isSuperUser, setIsSuperUser } = useRole();
   const [open, setOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -89,9 +89,21 @@ export function Topbar() {
                 className="h-4 w-4 accent-brand-600"
               />
             </label>
+            <label className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm text-gray-700 hover:bg-gray-50">
+              <FileCog size={16} className="text-brand-600" aria-hidden="true" />
+              <span className="flex-1">Super user (acc_int.superuser)</span>
+              <input
+                type="checkbox"
+                checked={isSuperUser}
+                onChange={(e) => setIsSuperUser(e.target.checked)}
+                className="h-4 w-4 accent-brand-600"
+              />
+            </label>
             <p className="px-2 pb-1 pt-1.5 text-xs text-gray-500">
-              Turn off to see the app as a regular user: Settings is hidden
-              and admin-only actions are denied.
+              Turn both off to see the app as a regular user: Settings is
+              hidden and admin-only actions are denied. A super user has the
+              admin&apos;s document rights only (Settings → Documents, and
+              edit or delete anyone&apos;s documents).
             </p>
             <div className="my-2 border-t border-gray-100" />
             <button

@@ -14,13 +14,14 @@ import {
   NOTE_SEARCH_MAX,
   NOTES_PAGE_SIZE,
   notesApi,
+  notesListQueryKey,
   type NoteSummary,
 } from '~/api/notes';
 import type { PageRequest } from '~/api/pagination';
 import { CenteredLoading } from '~/components/CenteredLoading';
+import { useAccountNotFoundReporter } from '~/components/account/accountAccess';
 import { Pagination } from '~/components/pagination/Pagination';
 import { useServerPagination } from '~/components/pagination/useServerPagination';
-import { useAccountNotFoundReporter } from '~/components/account/accountAccess';
 
 import { LoadError, NotesCard } from './NoteBits';
 import type { NotesNav } from './NotesPanel';
@@ -66,7 +67,10 @@ export function NotesListPage({
       }),
     [accountId, query, reportAccountNotFound]
   );
-  const list = useServerPagination(fetchPage, NOTES_PAGE_SIZE);
+  const list = useServerPagination(fetchPage, NOTES_PAGE_SIZE, [
+    ...notesListQueryKey(accountId),
+    query,
+  ]);
   const notes = list.items;
 
   const deletion = useDeleteNote((id) => {

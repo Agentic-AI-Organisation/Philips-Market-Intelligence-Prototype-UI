@@ -55,7 +55,10 @@ export function AccountContacts({
     (rows: Contact[]) => selectContacts(rows, search, sort),
     [search, sort]
   );
-  const list = useAccountList(load, select, PAGE_SIZE_OPTIONS[0]);
+  const list = useAccountList(load, select, PAGE_SIZE_OPTIONS[0], [
+    'contacts',
+    accountId,
+  ]);
 
   const onSort = (key: ContactSortKey) =>
     setSort((s) => ({ key, dir: s.dir === 'asc' ? 'desc' : 'asc' }));

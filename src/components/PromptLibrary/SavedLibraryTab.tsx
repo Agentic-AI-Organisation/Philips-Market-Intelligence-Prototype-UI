@@ -1,11 +1,12 @@
 import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { ApiError } from '~/api/client';
 import { promptsApi, type SavedPrompt } from '~/api/prompts';
 import { ConfirmDialog } from '~/components/admin/ConfirmDialog';
 import { Sheet } from '~/components/admin/Sheet';
 import { isAccessDenied } from '~/utils/adminRole';
+import { useCachedQuery } from '~/utils/useCachedQuery';
 
 interface SavedLibraryTabProps {
   search: string;
@@ -17,40 +18,28 @@ const RENDER_CAP = 15;
 
 /** The user's own collection, persisted server-side. Full CRUD. */
 export function SavedLibraryTab({ search, onUse }: SavedLibraryTabProps) {
-  const [prompts, setPrompts] = useState<SavedPrompt[] | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const {
+    data: prompts,
+    setData: setPrompts,
+    loading,
+    error: loadError,
+  } = useCachedQuery<SavedPrompt[]>({
+    queryKey: ['savedPrompts'],
+    queryFn: () => promptsApi.listSavedPrompts(),
+    errorMessage: (err) =>
+      isAccessDenied(err)
+        ? 'Saved prompts need you to be signed in with access. Ask your administrator.'
+        : err instanceof Error
+          ? err.message
+          : 'Failed to load saved prompts',
+  });
+  // A failed delete; the load error above covers the list itself.
+  const [actionError, setError] = useState<string | null>(null);
+  const error = actionError ?? loadError;
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<SavedPrompt | null>(null);
   const [deleting, setDeleting] = useState<SavedPrompt | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    promptsApi
-      .listSavedPrompts()
-      .then((list) => {
-        if (cancelled) return;
-        setPrompts(list);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(
-          isAccessDenied(err)
-            ? 'Saved prompts need you to be signed in with access. Ask your administrator.'
-            : err instanceof Error
-              ? err.message
-              : 'Failed to load saved prompts'
-        );
-        setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -317,7 +306,8 @@ function SavedPromptForm({
       if (err instanceof ApiError && err.status === 404) {
         onSaved();
       } else if (err instanceof ApiError && err.status === 409) {
-        const isGeneric = !err.message || err.message.includes('status code 409');
+        const isGeneric =
+          !err.message || err.message.includes('status code 409');
         setServerError(
           isGeneric
             ? `Saved prompt limit reached (${SAVED_PROMPT_CAP}). Delete one first.`

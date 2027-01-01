@@ -89,13 +89,15 @@ export function Sidebar() {
         collapsed ? 'w-16' : 'w-60'
       }`}
     >
+      {/* z-40: above page overlays such as the Accounts loading veil (z-30),
+          which cover the page gutter this button overlaps; below dialogs. */}
       <button
         type="button"
         onClick={toggle}
         title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         aria-expanded={!collapsed}
-        className="absolute -right-3 top-16 z-10 flex h-6 w-6 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-xs hover:bg-gray-50 hover:text-gray-900 hover:shadow-raised"
+        className="absolute -right-3 top-16 z-40 flex h-6 w-6 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 hover:bg-gray-50 hover:text-gray-900"
       >
         {/* One icon that turns around, instead of swapping two icons. */}
         <ChevronsLeft
@@ -178,7 +180,7 @@ export function Sidebar() {
                   narrow ? 'justify-center' : ''
                 } ${
                   isActive
-                    ? 'bg-brand-50 text-brand-700 shadow-[inset_3px_0_0_0_rgb(var(--color-brand-600))]'
+                    ? 'bg-brand-50 text-brand-700'
                     : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
                 } [&[aria-disabled="true"]]:opacity-50 [&[aria-disabled="true"]]:cursor-not-allowed [&[aria-disabled="true"]]:text-gray-400 [&[aria-disabled="true"]]:hover:bg-transparent [&[aria-disabled="true"]]:hover:text-gray-400 [&[data-disabled="true"]]:opacity-50 [&[data-disabled="true"]]:cursor-not-allowed [&[data-disabled="true"]]:text-gray-400 [&[data-disabled="true"]]:hover:bg-transparent [&[data-disabled="true"]]:hover:text-gray-400`
               }
@@ -204,7 +206,7 @@ export function Sidebar() {
                 narrow ? 'justify-center' : ''
               } ${
                 isActive
-                  ? 'bg-brand-50 text-brand-700 shadow-[inset_3px_0_0_0_rgb(var(--color-brand-600))]'
+                  ? 'bg-brand-50 text-brand-700'
                   : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
               }`
             }

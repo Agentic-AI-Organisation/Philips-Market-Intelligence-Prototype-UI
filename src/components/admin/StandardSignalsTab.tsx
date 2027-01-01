@@ -1,7 +1,8 @@
 import { Columns3, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { ApiError } from '~/api/client';
+import { generationJobIdOf } from '~/api/signalGenerationMapping';
 import { standardSignalsApi, type StandardSignal } from '~/api/standardSignals';
 import {
   STANDARD_SIGNAL_TITLE_MAX,
@@ -9,6 +10,11 @@ import {
   sortStandardSignals,
 } from '~/api/standardSignalsMapping';
 import { LoadingIndicator } from '~/components/LoadingIndicator';
+import { SignalGenerationBadge } from '~/components/columns/SignalGenerationBadge';
+import {
+  signalGenerationTracker,
+  useSignalGeneration,
+} from '~/components/columns/signalGenerationTracker';
 import { AccessDeniedPanel } from '~/views/Settings';
 import {
   SCHEDULING_ADMIN_ROLE,
@@ -17,6 +23,7 @@ import {
   useIsSchedulingAdmin,
 } from '~/utils/adminRole';
 import { formatRelative, formatUtc } from '~/utils/scheduleTime';
+import { useAppQueryClient, useCachedQuery } from '~/utils/useCachedQuery';
 
 import { ConfirmDialog } from './ConfirmDialog';
 import { Sheet } from './Sheet';
@@ -30,52 +37,45 @@ import { toast } from './toast';
  */
 export function StandardSignalsTab() {
   const isAdmin = useIsSchedulingAdmin();
-  const [signals, setSignals] = useState<StandardSignal[] | undefined>(
-    undefined
+  const {
+    data: signals,
+    loading,
+    error,
+    reload: reloadSignals,
+  } = useCachedQuery<StandardSignal[]>({
+    queryKey: ['standardSignalsAdmin'],
+    queryFn: () => standardSignalsApi.list(),
+    errorMessage: (err) =>
+      isAccessDenied(err)
+        ? accessDeniedMessage(SCHEDULING_ADMIN_ROLE)
+        : err instanceof Error
+          ? err.message
+          : 'Failed to load smart columns',
+  });
+  // A change here also changes the standard columns users can add on the
+  // Accounts page, whose column config is cached too.
+  const queryClient = useAppQueryClient();
+  const revalidate = () => {
+    reloadSignals();
+    void queryClient.invalidateQueries({ queryKey: ['signalConfig'] });
+  };
+  // Columns regenerating for every account (just created / prompt changed).
+  const generation = useSignalGeneration();
+  const generatingByTitle = useMemo(
+    () => new Map(generation.jobs.map((j) => [j.title, j])),
+    [generation.jobs]
   );
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshKey, setRefreshKey] = useState(0);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<StandardSignal | null>(null);
   const [deleting, setDeleting] = useState<StandardSignal | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<number>>(new Set());
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    standardSignalsApi
-      .list()
-      .then((list) => {
-        if (cancelled) return;
-        setSignals(list);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(
-          isAccessDenied(err)
-            ? accessDeniedMessage(SCHEDULING_ADMIN_ROLE)
-            : err instanceof Error
-              ? err.message
-              : 'Failed to load smart columns'
-        );
-        setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshKey]);
-
   const sorted = useMemo(() => sortStandardSignals(signals ?? []), [signals]);
 
   if (isAdmin === false) {
     return <AccessDeniedPanel role={SCHEDULING_ADMIN_ROLE} />;
   }
-
-  const revalidate = () => setRefreshKey((k) => k + 1);
 
   function openCreate() {
     setEditing(null);
@@ -191,6 +191,7 @@ export function StandardSignalsTab() {
         <ul className="rise-in-stagger flex flex-col gap-3">
           {sorted.map((row) => {
             const pending = pendingIds.has(row.id);
+            const generating = generatingByTitle.get(row.signal_title);
             return (
               <li
                 key={row.id}
@@ -201,6 +202,7 @@ export function StandardSignalsTab() {
                     <p className="truncate text-sm font-medium text-gray-900">
                       {row.signal_title}
                     </p>
+                    {generating && <SignalGenerationBadge job={generating} />}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     {pending && (
@@ -313,22 +315,38 @@ function StandardSignalForm({
     try {
       if (editing) {
         const payload = buildStandardSignalUpdate(editing, title, prompt);
-        if (Object.keys(payload).length > 0) {
-          await standardSignalsApi.update(editing.id, payload);
-        }
+        const saved =
+          Object.keys(payload).length > 0
+            ? await standardSignalsApi.update(editing.id, payload)
+            : null;
+        // A prompt change regenerates the column for every account right
+        // away; progress shows here and on the Accounts table.
+        const jobId = generationJobIdOf(saved);
+        const savedTitle = saved?.signal_title ?? title.trim();
+        if (jobId) signalGenerationTracker.track(jobId, savedTitle);
         toast.success('Smart column updated', {
-          description: payload.signal_prompt
-            ? 'Results will refresh on the next signal generation run.'
-            : undefined,
+          description: jobId
+            ? 'Generating new results for every account now.'
+            : payload.signal_prompt
+              ? 'Results will refresh on the next signal generation run.'
+              : undefined,
         });
       } else {
-        await standardSignalsApi.create({
+        const created = await standardSignalsApi.create({
           signal_title: title.trim(),
           signal_prompt: prompt.trim(),
         });
+        const jobId = generationJobIdOf(created);
+        if (jobId) {
+          signalGenerationTracker.track(
+            jobId,
+            created?.signal_title ?? title.trim()
+          );
+        }
         toast.success('Smart column created', {
-          description:
-            'It appears on the Accounts table now; results fill in on the next signal generation run.',
+          description: jobId
+            ? 'It appears on the Accounts table now; results are generating for every account.'
+            : 'It appears on the Accounts table now; results fill in on the next signal generation run.',
         });
       }
       onSaved();
