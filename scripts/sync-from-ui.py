@@ -17,7 +17,7 @@ SKIP_FILES = {
     'routes/index.tsx', 'screens/ScreenContainer/index.tsx',
     'screens/ScreenContainer/styles.css.ts', 'screens/ErrorScreen/index.tsx',
     'components/RoleGate.tsx', 'styles/tokens.css', 'assets/Philips_logo.png',
-    'utils/zip.fixture.ts',
+    'utils/zip.fixture.ts', 'testSetup.ts',
     # prototype stand-ins (kept as they are)
     'utils/apiClient.ts', 'utils/appConfig.ts', 'utils/msalConfig.ts',
     'utils/graphPhoto.ts', 'utils/adminRole.ts', 'components/Topbar.tsx',

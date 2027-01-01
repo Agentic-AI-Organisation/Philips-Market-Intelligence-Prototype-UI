@@ -11,19 +11,13 @@ import {
   MessageSquare,
   Pencil,
   Trash2,
-  Upload,
   Users,
   type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-import {
-  canManageDocument,
-  formatBytes,
-  uploaderLabel,
-  type Document,
-} from '~/api/documents';
+import { formatBytes, uploaderLabel, type Document } from '~/api/documents';
 import { UserAvatar } from '~/components/UserAvatar';
 import {
   SortHeader,
@@ -37,7 +31,6 @@ import { KIND_LABEL, fileKind, formatDocumentDate } from './fileKinds';
 /**
  * account: an account's documents (with Visibility). organization /
  * organization-admin: organization documents ("Shared by" / "Uploaded by").
- * The "Use in my chats" column shows whenever `onToggleForMe` is given.
  */
 export type TableVariant = 'account' | 'organization' | 'organization-admin';
 export type SortKey = 'name' | 'created_at';
@@ -46,31 +39,25 @@ export type SortState = SharedSortState<SortKey>;
 interface DocumentsTableProps {
   rows: Document[];
   variant: TableVariant;
-  isAdmin: boolean | null;
   sort: SortState;
   onSort: (key: SortKey) => void;
-  /** Ids with a request in flight (download / switch). */
+  /** Ids with a request in flight (download). */
   busyIds: ReadonlySet<string>;
   onDownload: (doc: Document) => void;
   onEdit: (doc: Document) => void;
   onDelete: (doc: Document) => void;
-  /** Organization documents: this user's "Use in my chats" switch. */
-  onToggleForMe?: (doc: Document, enabled: boolean) => void;
 }
 
 export function DocumentsTable({
   rows,
   variant,
-  isAdmin,
   sort,
   onSort,
   busyIds,
   onDownload,
   onEdit,
   onDelete,
-  onToggleForMe,
 }: DocumentsTableProps) {
-  const showSwitch = variant !== 'account' && Boolean(onToggleForMe);
   return (
     <div className="overflow-x-auto rounded-xl border border-gray-200">
       <table className="w-full min-w-[860px] text-left text-sm">
@@ -103,25 +90,15 @@ export function DocumentsTable({
               sort={sort}
               onSort={onSort}
             />
-            {showSwitch && (
-              <th
-                scope="col"
-                className="px-3 py-2.5 font-medium"
-                title="Turn off to stop the assistant using it in your chats"
-              >
-                Use in my chats
-              </th>
-            )}
             <th scope="col" className="w-12 px-3 py-2.5">
               <span className="sr-only">Actions</span>
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-gray-100 bg-white">
+        {/* Rows rise in one after another, like the other account tabs. */}
+        <tbody className="rise-in-stagger divide-y divide-gray-100 bg-white">
           {rows.map((doc) => {
-            const muted = showSwitch && !doc.enabled_for_me;
             const busy = busyIds.has(doc.id);
-            const canManage = canManageDocument(doc, isAdmin);
             return (
               <tr
                 key={doc.id}
@@ -129,9 +106,7 @@ export function DocumentsTable({
                 className="transition-colors hover:bg-gray-50/70"
               >
                 <td className="max-w-[340px] py-3 pr-3 pl-4">
-                  <div
-                    className={`flex items-center gap-3 ${muted ? 'opacity-60' : ''}`}
-                  >
+                  <div className="flex items-center gap-3">
                     <FileBadge fileName={doc.file_name} />
                     <div className="min-w-0">
                       <button
@@ -173,7 +148,7 @@ export function DocumentsTable({
                   </td>
                 )}
                 <td className="px-3 py-3">
-                  <FeatureChips doc={doc} muted={muted} />
+                  <FeatureChips doc={doc} />
                 </td>
                 <td className="px-3 py-3">
                   <span className="flex items-center gap-2 whitespace-nowrap text-gray-700">
@@ -195,16 +170,6 @@ export function DocumentsTable({
                     {formatDocumentDate(doc.created_at)}
                   </time>
                 </td>
-                {showSwitch && (
-                  <td className="px-3 py-3">
-                    <Switch
-                      checked={doc.enabled_for_me}
-                      disabled={busy || !onToggleForMe}
-                      onChange={(next) => onToggleForMe?.(doc, next)}
-                      label={`Use ${doc.name} in my chats`}
-                    />
-                  </td>
-                )}
                 <td className="px-3 py-3 text-right">
                   <RowMenu
                     label={`Actions for ${doc.name}`}
@@ -215,13 +180,18 @@ export function DocumentsTable({
                         icon: Download,
                         onClick: () => onDownload(doc),
                       },
-                      ...(canManage
+                      // The API says what this user may do with it.
+                      ...(doc.can_edit
                         ? [
                             {
                               label: 'Edit details',
                               icon: Pencil,
                               onClick: () => onEdit(doc),
                             },
+                          ]
+                        : []),
+                      ...(doc.can_delete
+                        ? [
                             {
                               label: 'Delete',
                               icon: Trash2,
@@ -269,14 +239,19 @@ function VisibilityLabel({ doc }: { doc: Document }) {
   );
 }
 
-/** One pill per server status; the label is the server's own keyword. */
+/**
+ * One pill per server status. "uploaded" is waiting to be processed, so it
+ * looks like "processing" (a still pill would look stuck).
+ */
 const STATUS_STYLE: Record<
   Document['status'],
-  { icon: LucideIcon; className: string; spin?: boolean }
+  { icon: LucideIcon; className: string; spin?: boolean; label?: string }
 > = {
   uploaded: {
-    icon: Upload,
-    className: 'bg-info-50 text-info-700 ring-info-600/20',
+    icon: Loader2,
+    className: 'bg-amber-50 text-amber-700 ring-amber-600/20',
+    spin: true,
+    label: 'Processing',
   },
   processing: {
     icon: Loader2,
@@ -321,19 +296,19 @@ export function StatusPill({
         className={style.spin ? 'animate-spin' : undefined}
         aria-hidden="true"
       />
-      {statusLabel(doc.status)}
+      {style.label ?? statusLabel(doc.status)}
     </span>
   );
 }
 
-function FeatureChips({ doc, muted }: { doc: Document; muted: boolean }) {
+function FeatureChips({ doc }: { doc: Document }) {
   if (doc.use_in.length === 0) {
     return <span className="text-xs text-gray-500">Not used by AI</span>;
   }
   const columns =
     doc.scope === 'organization' ? 'Standard columns' : 'Custom columns';
   return (
-    <div className={`flex flex-wrap gap-1.5 ${muted ? 'opacity-50' : ''}`}>
+    <div className="flex flex-wrap gap-1.5">
       {doc.use_in.includes('chat') && (
         <Chip
           icon={MessageSquare}
@@ -389,38 +364,6 @@ function PersonAvatar({ name }: { name: string }) {
     >
       {getInitials(name)}
     </span>
-  );
-}
-
-export function Switch({
-  checked,
-  onChange,
-  label,
-  disabled,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1 disabled:opacity-50 ${
-        checked ? 'bg-brand-600' : 'bg-gray-300'
-      }`}
-    >
-      <span
-        className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
-          checked ? 'translate-x-[18px]' : 'translate-x-0.5'
-        }`}
-      />
-    </button>
   );
 }
 

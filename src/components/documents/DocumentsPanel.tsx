@@ -1,29 +1,28 @@
 import { FolderOpen, Info, Upload } from 'lucide-react';
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import { ApiError } from '~/api/client';
-import { useAccountNotFoundReporter } from '~/components/account/accountAccess';
 import {
+  DOCUMENTS_PAGE_SIZE,
   documentsApi,
   saveDocument,
-  uploaderLabel,
   type Document,
+  type DocumentListQuery,
+  type DocumentListRequest,
+  type DocumentsPage,
 } from '~/api/documents';
+import type { PageRequest } from '~/api/pagination';
 import { CenteredLoading } from '~/components/CenteredLoading';
+import { useAccountNotFoundReporter } from '~/components/account/accountAccess';
 import { ConfirmDialog } from '~/components/admin/ConfirmDialog';
 import { toast } from '~/components/admin/toast';
 import {
   FilterSelect,
   SearchInput,
 } from '~/components/listControls/ListControls';
-import { useIsSchedulingAdmin } from '~/utils/adminRole';
+import { Pagination } from '~/components/pagination/Pagination';
+import { useServerPagination } from '~/components/pagination/useServerPagination';
+import { useAppQueryClient } from '~/utils/useCachedQuery';
 
 import {
   DocumentFormSheet,
@@ -37,100 +36,189 @@ const errorText = (error: unknown) =>
 
 // ---- Data ----------------------------------------------------------------
 
-interface DocumentList {
-  /** null while the first load is in flight. */
-  docs: Document[] | null;
-  error: string | null;
-  reload: () => void;
-  upsert: (doc: Document) => void;
-  remove: (id: string) => void;
+/** How often the page is read again while a document on it is processing. */
+export const DOCUMENT_STATUS_POLL_MS = 3000;
+
+/** Wait after the last keystroke before searching on the server. */
+const SEARCH_DELAY_MS = 300;
+
+/** Not finished yet: "ready" and "failed" are final. */
+const isProcessing = (d: Document) =>
+  d.status === 'uploaded' || d.status === 'processing';
+
+/**
+ * Puts the server's newer copies into the page the user is looking at.
+ * Only documents already on the page are updated, and never with an older
+ * copy than the one shown (a slow poll mustn't undo an edit saved since).
+ * Returns `prev` itself when nothing changed, so nothing re-renders.
+ */
+function withFreshStatuses(prev: Document[], fresh: Document[]): Document[] {
+  const byId = new Map(fresh.map((d) => [d.id, d]));
+  let changed = false;
+  const next = prev.map((doc) => {
+    const latest = byId.get(doc.id);
+    if (!latest || latest.updated_at < doc.updated_at) return doc;
+    if (
+      latest.updated_at === doc.updated_at &&
+      latest.status === doc.status &&
+      latest.status_detail === doc.status_detail
+    ) {
+      return doc;
+    }
+    changed = true;
+    return latest;
+  });
+  return changed ? next : prev;
 }
 
-/** One documents list. `load` must be memoized; a new identity refetches. */
-function useDocumentList(load: () => Promise<Document[]>): DocumentList {
-  const [docs, setDocs] = useState<Document[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
-  const requestId = useRef(0);
-  const reportAccountNotFound = useAccountNotFoundReporter();
-  const reportRef = useRef(reportAccountNotFound);
-  reportRef.current = reportAccountNotFound;
-
-  useEffect(() => {
-    const id = ++requestId.current;
-    setError(null);
-    load()
-      .then((rows) => {
-        if (id === requestId.current) setDocs(rows);
-      })
-      .catch((err: unknown) => {
-        if (id === requestId.current) {
-          setDocs(null);
-          // The account itself is gone: the Account page says so instead.
-          if (reportRef.current(err)) return;
-          setError(errorText(err));
-        }
-      });
-  }, [load, reloadKey]);
-
-  const reload = useCallback(() => {
-    setDocs(null);
-    setReloadKey((k) => k + 1);
-  }, []);
-  const upsert = useCallback((doc: Document) => {
-    setDocs((prev) =>
-      prev
-        ? prev.some((d) => d.id === doc.id)
-          ? prev.map((d) => (d.id === doc.id ? doc : d))
-          : [doc, ...prev]
-        : prev
-    );
-  }, []);
-  const remove = useCallback((id: string) => {
-    setDocs((prev) => prev?.filter((d) => d.id !== id) ?? prev);
-  }, []);
-
-  return { docs, error, reload, upsert, remove };
+interface PagedDocuments {
+  /** This page's rows; null until the first page has arrived. */
+  docs: Document[] | null;
+  error: string | null;
+  /** A new page / search / filter is loading (the old rows stay, dimmed). */
+  busy: boolean;
+  page: number;
+  totalPages: number;
+  total: number;
+  rangeStart: number;
+  rangeEnd: number;
+  setPage: (page: number) => void;
+  /** Reads the current page again (after an edit or delete). */
+  reload: () => void;
+  /** Back to page 1 and read it (after an upload: new files are there). */
+  reloadFirstPage: () => void;
 }
 
 /**
- * The account list and the organization list shown as one. Loading until
- * both arrive; either failing shows the error, and Try again reloads both.
+ * One server-paged documents list: search, filters and order go to the
+ * server with each page (DOCUMENTS_PAGE_SIZE rows). `load` must be
+ * memoized; a new `load` or a different query starts again at page 1.
+ *
+ * While a document on the page is still uploaded/processing, the page is
+ * read again every few seconds, quietly (no spinner; a failed read changes
+ * nothing), so statuses turn Ready or Failed without a manual refresh.
  */
-function useCombinedList(
-  account: DocumentList,
-  organization: DocumentList
-): DocumentList {
-  const docs = useMemo(
-    () =>
-      account.docs && organization.docs
-        ? [...account.docs, ...organization.docs]
-        : null,
-    [account.docs, organization.docs]
+function usePagedDocuments(
+  load: (request: DocumentListRequest) => Promise<DocumentsPage>,
+  query: DocumentListQuery,
+  /** Names the list in the cache, e.g. ['documents', 'account', id]. */
+  cacheKey: readonly unknown[]
+): PagedDocuments {
+  const reportAccountNotFound = useAccountNotFoundReporter();
+  const queryKey = JSON.stringify(query);
+  const fetchPage = useCallback(
+    (request: PageRequest) =>
+      load({
+        ...request,
+        ...(JSON.parse(queryKey) as DocumentListQuery),
+      }).catch((err: unknown) => {
+        // The account itself is gone: the Account page says so instead.
+        reportAccountNotFound(err);
+        throw err;
+      }),
+    [load, queryKey, reportAccountNotFound]
   );
+  const list = useServerPagination(fetchPage, DOCUMENTS_PAGE_SIZE, [
+    ...cacheKey,
+    queryKey,
+  ]);
+
+  // What's on screen: "page|query" of the rows shown. A request for another
+  // page or query dims them; re-reading the same one doesn't.
+  const requestKey = `${list.page}|${queryKey}`;
+  const [shownKey, setShownKey] = useState<string | null>(null);
+  const [everLoaded, setEverLoaded] = useState(false);
+  useEffect(() => {
+    if (list.loading) return;
+    setShownKey(requestKey);
+    if (!list.error) setEverLoaded(true);
+  }, [list.loading, list.error, requestKey]);
+
+  const rows = list.items;
+  const queryClient = useAppQueryClient();
+
+  // Status polls write straight into the cache — into EVERY cached
+  // documents list, since the same document can be on several (an account's
+  // list, the organization list, other pages/filters). Kept only in this
+  // component, a Ready seen here was lost on leaving the tab: coming back
+  // showed the cached "Processing" again until the next poll.
+  const applyFreshStatuses = useCallback(
+    (fresh: Document[]) => {
+      queryClient.setQueriesData<DocumentsPage>(
+        { queryKey: ['documents'] },
+        (prev) => {
+          if (!prev || !Array.isArray(prev.items)) return prev;
+          const items = withFreshStatuses(prev.items, fresh);
+          return items === prev.items ? prev : { ...prev, items };
+        }
+      );
+    },
+    [queryClient]
+  );
+
+  const shouldPoll = !list.loading && rows.some(isProcessing);
+  const { page } = list;
+  useEffect(() => {
+    if (!shouldPoll) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (!stopped) timer = setTimeout(tick, DOCUMENT_STATUS_POLL_MS);
+    };
+    function tick() {
+      // A hidden tab doesn't need fresh statuses; check again later.
+      if (document.hidden) {
+        schedule();
+        return;
+      }
+      fetchPage({
+        limit: DOCUMENTS_PAGE_SIZE,
+        offset: (page - 1) * DOCUMENTS_PAGE_SIZE,
+      })
+        .then((res) => {
+          if (!stopped) applyFreshStatuses(res.items);
+        })
+        // A failed poll changes nothing on screen; the next one retries.
+        .catch(() => {})
+        .finally(schedule);
+    }
+    schedule();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [shouldPoll, fetchPage, page, applyFreshStatuses]);
+
+  const { setPage } = list;
+  // Any upload, edit or delete re-reads EVERY cached documents list, not
+  // just this one: an organization document also shows on every account's
+  // list, and other filters/pages of this list may include the change too.
+  const reload = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['documents'] });
+  }, [queryClient]);
+  const reloadFirstPage = useCallback(() => {
+    setPage(1);
+    reload();
+  }, [setPage, reload]);
+
   return {
-    docs,
-    error: account.error ?? organization.error,
-    reload: () => {
-      if (account.error || !account.docs) account.reload();
-      if (organization.error || !organization.docs) organization.reload();
-    },
-    upsert: (doc) =>
-      (doc.scope === 'organization' ? organization : account).upsert(doc),
-    remove: (id) => {
-      account.remove(id);
-      organization.remove(id);
-    },
+    docs: everLoaded ? rows : null,
+    error: list.error,
+    busy: list.loading && everLoaded && shownKey !== requestKey,
+    page: list.page,
+    totalPages: list.totalPages,
+    total: list.total,
+    rangeStart: list.rangeStart,
+    rangeEnd: list.rangeEnd,
+    setPage,
+    reload,
+    reloadFirstPage,
   };
 }
 
 // ---- Filtering / sorting -------------------------------------------------
 
 type VisibilityFilter = 'all' | 'private' | 'public' | 'organization';
-
-/** Private / Public for account documents, Organization for admin ones. */
-const visibilityOf = (d: Document): Exclude<VisibilityFilter, 'all'> =>
-  d.scope === 'organization' ? 'organization' : d.visibility;
 type FeatureFilter = 'all' | 'chat' | 'smart_columns';
 type OwnerFilter = 'all' | 'me' | 'others';
 
@@ -148,34 +236,40 @@ const NO_FILTERS: Filters = {
   owner: 'all',
 };
 
-// The API returns each list in full (no paging), so filter and sort here.
-function applyFilters(
-  docs: Document[],
+/** The toolbar's choices and the column sort, as a server list query. */
+function toListQuery(
   f: Filters,
+  search: string,
   sort: SortState
-): Document[] {
-  const q = f.query.trim().toLowerCase();
-  const rows = docs.filter((d) => {
-    if (
-      q &&
-      !`${d.name} ${d.file_name} ${d.instructions ?? ''} ${uploaderLabel(d)}`
-        .toLowerCase()
-        .includes(q)
-    )
-      return false;
-    if (f.visibility !== 'all' && visibilityOf(d) !== f.visibility)
-      return false;
-    if (f.feature !== 'all' && !d.use_in.includes(f.feature)) return false;
-    if (f.owner === 'me' && !d.is_owner) return false;
-    if (f.owner === 'others' && d.is_owner) return false;
-    return true;
-  });
-  const dir = sort.dir === 'asc' ? 1 : -1;
-  return rows.sort((a, b) =>
-    sort.key === 'name'
-      ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) * dir
-      : a.created_at.localeCompare(b.created_at) * dir
-  );
+): DocumentListQuery {
+  const query: DocumentListQuery = { sort: sort.key, order: sort.dir };
+  if (search) query.search = search;
+  if (f.visibility !== 'all') query.visibility = f.visibility;
+  if (f.feature !== 'all') query.useIn = f.feature;
+  if (f.owner !== 'all') query.uploadedBy = f.owner;
+  return query;
+}
+
+/**
+ * Toolbar state, plus the search text once the user stops typing (sent to
+ * the server). `filtered` is true while anything narrows the list.
+ */
+function useFilters() {
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [search, setSearch] = useState('');
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setSearch(filters.query.trim()),
+      SEARCH_DELAY_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [filters.query]);
+  const clear = () => {
+    setFilters(NO_FILTERS);
+    setSearch('');
+  };
+  const filtered = JSON.stringify(filters) !== JSON.stringify(NO_FILTERS);
+  return { filters, setFilters, search, clear, filtered };
 }
 
 function useSort() {
@@ -192,9 +286,9 @@ function useSort() {
   return { sort, onSort };
 }
 
-// ---- Actions: download / edit / delete / switch --------------------------
+// ---- Actions: download / edit / delete -----------------------------------
 
-function useDocumentActions(lists: DocumentList[]) {
+function useDocumentActions(list: PagedDocuments) {
   const [form, setForm] = useState<{
     key: number;
     doc: Document | null;
@@ -211,12 +305,10 @@ function useDocumentActions(lists: DocumentList[]) {
       return next;
     });
 
-  const removeEverywhere = (id: string) => lists.forEach((l) => l.remove(id));
-
-  /** 404: deleted or made Private elsewhere — drop it from the list. */
+  /** 404: deleted or made Private elsewhere — read the page again. */
   const handleGone = (doc: Document, error: unknown) => {
     if (error instanceof ApiError && error.status === 404) {
-      removeEverywhere(doc.id);
+      list.reload();
       toast.error('This document is no longer available', {
         description: `“${doc.name}” was removed from the list.`,
       });
@@ -241,37 +333,14 @@ function useDocumentActions(lists: DocumentList[]) {
     }
   }
 
-  async function toggleForMe(list: DocumentList, doc: Document, on: boolean) {
-    setBusy(doc.id, true);
-    list.upsert({ ...doc, enabled_for_me: on });
-    try {
-      list.upsert(await documentsApi.setEnabledForMe(doc.id, on));
-      toast.success(
-        on ? 'Turned on for your chats' : 'Turned off for your chats',
-        {
-          description: on
-            ? `The assistant uses “${doc.name}” in your chats again.`
-            : `The assistant no longer uses “${doc.name}” in your chats.`,
-        }
-      );
-    } catch (error) {
-      if (!handleGone(doc, error)) {
-        list.upsert(doc);
-        toast.error('Couldn’t change the setting', {
-          description: errorText(error),
-        });
-      }
-    } finally {
-      setBusy(doc.id, false);
-    }
-  }
-
   async function confirmDelete() {
     if (!deleting) return;
     setDeleteBusy(true);
     try {
       await documentsApi.remove(deleting.id);
-      removeEverywhere(deleting.id);
+      // Read the page again, so the total and the page stay right (if that
+      // empties the last page, the list steps back a page).
+      list.reload();
       toast.success('Document deleted', {
         description: `“${deleting.name}” was deleted.`,
       });
@@ -300,24 +369,26 @@ function useDocumentActions(lists: DocumentList[]) {
     confirmDelete,
     busyIds,
     download,
-    toggleForMe,
   };
 }
 
 type Actions = ReturnType<typeof useDocumentActions>;
 
 /**
- * Adds the saved documents to the list and says so with one toast, unless
- * the form already told the user (some files of a batch failed).
+ * Reads the list again after a save — page 1 after an upload, where new
+ * files are; the current page after an edit — and says so with one toast,
+ * unless the form already told the user (some files of a batch failed).
  */
 function handleSaved(
-  list: DocumentList,
+  list: PagedDocuments,
   docs: Document[],
   wasEdit: boolean,
   { announce, replacedId }: SavedOptions
 ) {
-  if (replacedId) list.remove(replacedId);
-  docs.forEach((d) => list.upsert(d));
+  if (docs.length > 0 || replacedId) {
+    if (wasEdit) list.reload();
+    else list.reloadFirstPage();
+  }
   const [doc] = docs;
   if (!doc || !announce) return;
   if (replacedId) {
@@ -325,11 +396,7 @@ function handleSaved(
       description: `“${doc.name}” now uses ${doc.file_name}.`,
     });
   } else if (wasEdit) {
-    toast.success('Changes saved', {
-      description: doc.use_in.includes('smart_columns')
-        ? 'Chat uses the changes right away. Smart columns pick them up at their next refresh.'
-        : undefined,
-    });
+    toast.success('Changes saved');
   } else if (docs.length === 1) {
     toast.success('Document uploaded', {
       description: `“${doc.name}” was added to the list.`,
@@ -356,11 +423,7 @@ function DeleteDialog({ actions }: { actions: Actions }) {
     >
       <p>
         “{doc?.name}” will be deleted{everyone ? ' for everyone' : ''}. Chats
-        stop using it right away
-        {doc?.use_in.includes('smart_columns')
-          ? '; smart columns stop using it after their next refresh'
-          : ''}
-        . This can’t be undone.
+        stop using it right away. This can’t be undone.
       </p>
     </ConfirmDialog>
   );
@@ -377,31 +440,22 @@ export function AccountDocuments({
   accountId: string;
   accountName: string;
 }) {
-  // One list: this account's documents (the user's own + everyone's Public,
-  // GET /accounts/{id}/documents) and the documents administrators shared
-  // with every account (GET /documents/organization).
-  const isAdmin = useIsSchedulingAdmin();
-  const loadAccount = useCallback(
-    () => documentsApi.listForAccount(accountId),
+  // One paged list: this account's documents the user may see (their own +
+  // everyone's Public) and the documents administrators shared with every
+  // account — GET /accounts/{id}/documents returns both.
+  const loadPage = useCallback(
+    (request: DocumentListRequest) =>
+      documentsApi.listForAccount(accountId, request),
     [accountId]
   );
-  const loadOrganization = useCallback(
-    () => documentsApi.listOrganization(),
-    []
-  );
-  const accountList = useDocumentList(loadAccount);
-  const orgList = useDocumentList(loadOrganization);
-  const list = useCombinedList(accountList, orgList);
-  const actions = useDocumentActions([accountList, orgList]);
-
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const { filters, setFilters, search, clear, filtered } = useFilters();
   const { sort, onSort } = useSort();
-
-  const rows = useMemo(
-    () => (list.docs ? applyFilters(list.docs, filters, sort) : null),
-    [list.docs, filters, sort]
-  );
-  const filtered = JSON.stringify(filters) !== JSON.stringify(NO_FILTERS);
+  const list = usePagedDocuments(loadPage, toListQuery(filters, search, sort), [
+    'documents',
+    'account',
+    accountId,
+  ]);
+  const actions = useDocumentActions(list);
 
   const context: DocumentFormContext = {
     kind: 'account',
@@ -426,9 +480,8 @@ export function AccountDocuments({
               Documents
             </h2>
             <p className="mt-0.5 text-sm text-gray-500">
-              Files the AI assistant and your smart columns can use for this
-              account, including documents your administrators shared with every
-              account.
+              Files the AI assistant can use for this account, including
+              documents your administrators shared with every account.
             </p>
           </div>
           {uploadButton}
@@ -441,14 +494,12 @@ export function AccountDocuments({
         <div className="p-5 pt-3">
           <ListBody
             list={list}
-            rows={rows}
             filtered={filtered}
-            onClearFilters={() => setFilters(NO_FILTERS)}
+            onClearFilters={clear}
             empty={
               <EmptyState
                 title="No documents yet"
-                text={`Upload contracts, proposals, account plans or meeting notes for this account. The AI assistant can then answer from them, and your smart columns can use them.`}
-                action={uploadButton}
+                text="Upload contracts, proposals, account plans or meeting notes for this account. The AI assistant can then answer from them."
               />
             }
           >
@@ -456,7 +507,6 @@ export function AccountDocuments({
               <DocumentsTable
                 rows={visibleRows}
                 variant="account"
-                isAdmin={isAdmin}
                 sort={sort}
                 onSort={onSort}
                 busyIds={actions.busyIds}
@@ -488,19 +538,17 @@ export function AccountDocuments({
 // ---- Settings → Documents (administrators) -------------------------------
 
 export function OrganizationDocumentsSettings() {
-  const loadOrganization = useCallback(
-    () => documentsApi.listOrganization(),
+  const loadPage = useCallback(
+    (request: DocumentListRequest) => documentsApi.listOrganization(request),
     []
   );
-  const list = useDocumentList(loadOrganization);
-  const actions = useDocumentActions([list]);
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const { filters, setFilters, search, clear, filtered } = useFilters();
   const { sort, onSort } = useSort();
-  const rows = useMemo(
-    () => (list.docs ? applyFilters(list.docs, filters, sort) : null),
-    [list.docs, filters, sort]
-  );
-  const filtered = JSON.stringify(filters) !== JSON.stringify(NO_FILTERS);
+  const list = usePagedDocuments(loadPage, toListQuery(filters, search, sort), [
+    'documents',
+    'organization',
+  ]);
+  const actions = useDocumentActions(list);
   const uploadButton = <UploadButton onClick={actions.openUpload} />;
 
   return (
@@ -517,10 +565,7 @@ export function OrganizationDocumentsSettings() {
             Organization documents
           </h2>
           <p className="mt-0.5 max-w-2xl text-sm text-gray-500">
-            Shared with everyone and used on every account: in chats, and in
-            standard smart columns where marked. Custom columns don’t use
-            organization documents. “Use in my chats” turns a document off for
-            your own chats only.
+            Shared with everyone and used in chats on every account.
           </p>
         </div>
         {uploadButton}
@@ -537,14 +582,12 @@ export function OrganizationDocumentsSettings() {
       <div className="p-5 pt-3">
         <ListBody
           list={list}
-          rows={rows}
           filtered={filtered}
-          onClearFilters={() => setFilters(NO_FILTERS)}
+          onClearFilters={clear}
           empty={
             <EmptyState
               title="No organization documents"
               text="Upload product catalogs, playbooks or battlecards that every account team should be able to use."
-              action={uploadButton}
             />
           }
         >
@@ -552,16 +595,12 @@ export function OrganizationDocumentsSettings() {
             <DocumentsTable
               rows={visibleRows}
               variant="organization-admin"
-              isAdmin
               sort={sort}
               onSort={onSort}
               busyIds={actions.busyIds}
               onDownload={(doc) => void actions.download(doc)}
               onEdit={actions.openEdit}
               onDelete={actions.setDeleting}
-              onToggleForMe={(doc, on) =>
-                void actions.toggleForMe(list, doc, on)
-              }
             />
           )}
         </ListBody>
@@ -657,14 +696,12 @@ function Toolbar({
 
 function ListBody({
   list,
-  rows,
   filtered,
   onClearFilters,
   empty,
   children,
 }: {
-  list: DocumentList;
-  rows: Document[] | null;
+  list: PagedDocuments;
   filtered: boolean;
   onClearFilters: () => void;
   empty: ReactNode;
@@ -687,15 +724,15 @@ function ListBody({
       </div>
     );
   }
-  if (!rows) {
+  if (!list.docs) {
     return <CenteredLoading label="Loading documents…" />;
   }
-  if (list.docs?.length === 0) return <>{empty}</>;
-  if (rows.length === 0) {
+  if (list.total === 0 && !list.busy) {
+    if (!filtered) return <>{empty}</>;
     return (
       <div className="flex flex-col items-center gap-2 py-12 text-center text-sm text-gray-500">
         <Info size={18} className="text-gray-400" aria-hidden="true" />
-        No documents match {filtered ? 'these filters' : 'your search'}.
+        No documents match these filters.
         <button
           type="button"
           onClick={onClearFilters}
@@ -706,18 +743,31 @@ function ListBody({
       </div>
     );
   }
-  return <>{children(rows)}</>;
+  return (
+    <div aria-busy={list.busy} className="space-y-3">
+      {/* Another page, search or filter is loading: the rows stay, dimmed. */}
+      <div
+        className={`transition-opacity ${list.busy ? 'pointer-events-none opacity-50' : ''}`}
+      >
+        {children(list.docs)}
+      </div>
+      <Pagination
+        page={list.page}
+        totalPages={list.totalPages}
+        total={list.total}
+        rangeStart={list.rangeStart}
+        rangeEnd={list.rangeEnd}
+        noun="documents"
+        busy={list.busy}
+        onPageChange={list.setPage}
+        showFirstLast
+      />
+    </div>
+  );
 }
 
-function EmptyState({
-  title,
-  text,
-  action,
-}: {
-  title: string;
-  text: string;
-  action?: ReactNode;
-}) {
+/** Shown when there are no documents; uploading is the header's button. */
+function EmptyState({ title, text }: { title: string; text: string }) {
   return (
     <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-gray-200 px-6 py-14 text-center">
       <span className="flex h-11 w-11 items-center justify-center rounded-full bg-brand-50 text-brand-600">
@@ -725,7 +775,6 @@ function EmptyState({
       </span>
       <h3 className="text-sm font-semibold text-gray-900">{title}</h3>
       <p className="max-w-md text-sm text-gray-500">{text}</p>
-      {action}
     </div>
   );
 }

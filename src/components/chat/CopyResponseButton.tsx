@@ -1,7 +1,8 @@
 import { Check, Copy } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
-import { chatToPlainText } from '~/utils/chatPlainText';
+import type { ChatSource } from '~/api/client';
+import { chatToClipboard } from '~/utils/chatPlainText';
 
 import { toast } from '../admin/toast';
 
@@ -9,16 +10,27 @@ import { toast } from '../admin/toast';
 export const COPIED_RESET_MS = 2000;
 
 interface CopyResponseButtonProps {
-  /** The assistant answer as markdown; copied as plain text. */
+  /**
+   * An assistant answer (markdown, copied formatted and as plain text, see
+   * chatToClipboard) or the user's question (copied exactly as typed).
+   */
   text: string;
+  /** The answer's sources, listed under its citations in the copy. */
+  sources?: readonly ChatSource[];
+  /** What is copied; sets the labels and how the text is copied. */
+  kind?: 'response' | 'question';
   className?: string;
 }
 
-/** Copies an assistant answer to the clipboard as plain text. */
+/** Copies an assistant answer, or a user question, to the clipboard. */
 export function CopyResponseButton({
   text,
+  sources,
+  kind = 'response',
   className = '',
 }: CopyResponseButtonProps) {
+  const noun = kind === 'question' ? 'question' : 'response';
+  const Noun = kind === 'question' ? 'Question' : 'Response';
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -29,13 +41,31 @@ export function CopyResponseButton({
       if (!navigator.clipboard?.writeText) {
         throw new Error('Clipboard API unavailable');
       }
-      await navigator.clipboard.writeText(chatToPlainText(text));
+      if (kind === 'question') {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const copy = chatToClipboard(text, sources);
+        // Formatted + plain, so Word/Outlook/Teams get real tables and
+        // lists and plain editors get text. Browsers without ClipboardItem
+        // get the plain text only.
+        if (typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              'text/html': new Blob([copy.html], { type: 'text/html' }),
+              'text/plain': new Blob([copy.text], { type: 'text/plain' }),
+            }),
+          ]);
+        } else {
+          await navigator.clipboard.writeText(copy.text);
+        }
+      }
       setCopied(true);
       clearTimeout(timer.current);
       timer.current = setTimeout(() => setCopied(false), COPIED_RESET_MS);
     } catch {
-      toast.error("Couldn't copy the response", {
-        description: 'Your browser blocked clipboard access. Select the text and copy it instead.',
+      toast.error(`Couldn't copy the ${noun}`, {
+        description:
+          'Your browser blocked clipboard access. Select the text and copy it instead.',
       });
     }
   };
@@ -44,8 +74,8 @@ export function CopyResponseButton({
     <button
       type="button"
       onClick={handleCopy}
-      title={copied ? 'Copied' : 'Copy response'}
-      aria-label={copied ? 'Response copied' : 'Copy response'}
+      title={copied ? 'Copied' : `Copy ${noun}`}
+      aria-label={copied ? `${Noun} copied` : `Copy ${noun}`}
       // `relative` keeps the absolutely positioned sr-only text inside the
       // button. Without it, that text is placed against the chat's outer
       // container, makes it scrollable, and scrollIntoView then scrolls the
@@ -61,7 +91,7 @@ export function CopyResponseButton({
       )}
       {copied && <span>Copied</span>}
       <span className="sr-only" aria-live="polite">
-        {copied ? 'Response copied to clipboard' : ''}
+        {copied ? `${Noun} copied to clipboard` : ''}
       </span>
     </button>
   );

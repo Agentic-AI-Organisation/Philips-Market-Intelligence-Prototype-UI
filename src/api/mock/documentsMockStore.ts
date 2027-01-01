@@ -8,8 +8,10 @@ import {
   validateDocumentFile,
   type Document,
   type DocumentFeature,
+  type DocumentListRequest,
   type DocumentScope,
   type DocumentsApi,
+  type DocumentsPage,
   type DocumentVisibility,
   type UpdateDocumentInput,
   type UploadDocumentInput,
@@ -25,12 +27,17 @@ import { makePdf } from './pdf';
 /**
  * In-memory stand-in for research-api's documents endpoints, following the
  * rules in the Documents API guide:
- * - account lists: the user's own documents plus everyone's Public ones;
- * - account documents: only the uploader may edit/delete (403);
- * - organization documents: everyone sees them, only admins upload, edit or
- *   delete them (401); each user has their own "Use in my chats" switch;
+ * - account lists: the user's own documents plus everyone's Public ones
+ *   (administrators see Private ones too);
+ * - account documents: the uploader or an administrator may edit/delete
+ *   (403 otherwise);
+ * - organization documents: everyone sees them, only administrators upload,
+ *   edit or delete them (401);
+ * - chat attachments: only their owner sees or deletes them, nobody edits
+ *   them; a chat's first attach names its account, later ones must match;
+ * - can_edit / can_delete say what the signed-in user may do;
  * - documents the user can't see are 404, like deleted ones;
- * - new uploads stay "uploaded" (extraction isn't built yet).
+ * - new uploads are "uploaded", then "ready" after `processingMs`.
  * State lives until the page reloads.
  */
 
@@ -42,10 +49,15 @@ export interface MockUser {
 export interface MockOptions {
   /** The signed-in user, read on every call. */
   currentUser: () => MockUser;
-  /** Whether the signed-in user has acc_int.admin, read on every call. */
+  /**
+   * Whether the signed-in user has acc_int.admin or acc_int.superuser, read
+   * on every call.
+   */
   isAdmin: () => boolean | Promise<boolean>;
   /** Simulated network delay (ms). */
   delayMs?: number;
+  /** How long a new upload takes to become "ready" (ms). Default 4000. */
+  processingMs?: number;
   /** Clock, for tests. */
   now?: () => number;
   /**
@@ -59,6 +71,7 @@ interface StoredDocument {
   id: string;
   scope: DocumentScope;
   account_id: string | null;
+  chat_id: string | null;
   name: string;
   file_name: string;
   content_type: string;
@@ -69,11 +82,10 @@ interface StoredDocument {
   status: Document['status'];
   status_detail: string | null;
   owner: MockUser;
+  updated_by: string | null;
   created_at: string;
   updated_at: string;
   file: () => Blob;
-  /** user_ids that switched this organization document off. */
-  turned_off_by: Set<string>;
 }
 
 const DAY = 86_400_000;
@@ -96,6 +108,7 @@ function fromSeed(
     id: seed.id,
     scope: seed.scope,
     account_id: seed.account_id,
+    chat_id: null,
     name: seed.name,
     file_name: `${seed.name.replace(/[–:]/g, '-').replace(/\s+/g, ' ')}.${seed.ext}`,
     content_type: CONTENT_TYPES[seed.ext],
@@ -106,13 +119,13 @@ function fromSeed(
     status: seed.failed ? 'failed' : 'ready',
     status_detail: seed.failed ?? null,
     owner: seed.owner === 'me' ? { ...me } : { ...PEOPLE[seed.owner] },
+    updated_by: null,
     created_at: created,
     updated_at: created,
     file:
       seed.ext === 'pdf'
         ? () => makePdf(seed.name, seed.text, FOOTER)
         : () => new Blob([seed.text], { type: CONTENT_TYPES[seed.ext] }),
-    turned_off_by: new Set(),
   };
 }
 
@@ -123,6 +136,9 @@ function fail(status: number, message = documentErrorMessage(status)): never {
 export function createMockDocumentsApi(options: MockOptions): DocumentsApi {
   const now = options.now ?? Date.now;
   const delayMs = options.delayMs ?? 350;
+  const processingMs = options.processingMs ?? 4000;
+  /** chat_id → the account its first attachment named. */
+  const chatAccounts = new Map<string, string>();
   // Seeds owned by 'me' belong to whoever is signed in when they're created.
   const docs: StoredDocument[] = DOCUMENT_SEEDS.map((s) =>
     fromSeed(s, now(), options.currentUser())
@@ -161,17 +177,87 @@ export function createMockDocumentsApi(options: MockOptions): DocumentsApi {
   const me = () => options.currentUser();
   const ownerOf = (d: StoredDocument): MockUser => d.owner;
   const isOwner = (d: StoredDocument) => d.owner.user_id === me().user_id;
-  const canSee = (d: StoredDocument) =>
-    d.scope === 'organization' || isOwner(d) || d.visibility === 'public';
-  const newestFirst = (a: StoredDocument, b: StoredDocument) =>
-    b.created_at.localeCompare(a.created_at);
+  const isAdmin = async () => Boolean(await options.isAdmin());
+  const canSee = (d: StoredDocument, admin: boolean) =>
+    d.scope === 'organization' ||
+    isOwner(d) ||
+    (d.scope === 'account' && (admin || d.visibility === 'public'));
+  const canEdit = (d: StoredDocument, admin: boolean) =>
+    d.scope === 'chat'
+      ? false
+      : d.scope === 'organization'
+        ? admin
+        : admin || isOwner(d);
+  const canDelete = (d: StoredDocument, admin: boolean) =>
+    d.scope === 'chat' ? isOwner(d) : canEdit(d, admin);
+  /** A new upload finishes processing `processingMs` after it was made. */
+  const settle = (d: StoredDocument) => {
+    if (
+      d.status === 'uploaded' &&
+      now() - Date.parse(d.created_at) >= processingMs
+    ) {
+      d.status = 'ready';
+    }
+  };
+  /**
+   * One page of `rows` as the paged list endpoints answer it: the request's
+   * filters, then its order (id breaks ties, as on the server), then
+   * limit/offset. `total` counts every match.
+   */
+  function page(
+    rows: StoredDocument[],
+    request: DocumentListRequest,
+    admin: boolean
+  ): DocumentsPage {
+    const search = request.search?.trim().toLowerCase();
+    const matches = rows.filter((d) => {
+      if (
+        search &&
+        ![d.name, d.file_name, d.instructions ?? '', d.owner.name ?? ''].some(
+          (v) => v.toLowerCase().includes(search)
+        )
+      ) {
+        return false;
+      }
+      if (request.visibility === 'organization' && d.scope !== 'organization')
+        return false;
+      if (
+        (request.visibility === 'private' || request.visibility === 'public') &&
+        (d.scope !== 'account' || d.visibility !== request.visibility)
+      ) {
+        return false;
+      }
+      if (request.uploadedBy === 'me' && !isOwner(d)) return false;
+      if (request.uploadedBy === 'others' && isOwner(d)) return false;
+      if (request.useIn && !d.use_in.includes(request.useIn)) return false;
+      return true;
+    });
+    const dir = request.order === 'asc' ? 1 : -1;
+    const key = (d: StoredDocument) =>
+      request.sort === 'name' ? d.name.toLowerCase() : d.created_at;
+    matches.sort(
+      (a, b) =>
+        (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0) * dir ||
+        a.id.localeCompare(b.id) * dir
+    );
+    const limit = Math.min(Math.max(1, request.limit ?? 25), 100);
+    const offset = Math.max(0, request.offset);
+    return {
+      items: matches.slice(offset, offset + limit).map((d) => toApi(d, admin)),
+      total: matches.length,
+      limit,
+      offset,
+    };
+  }
 
-  function toApi(d: StoredDocument): Document {
+  function toApi(d: StoredDocument, admin: boolean): Document {
+    settle(d);
     const owner = ownerOf(d);
     return {
       id: d.id,
       scope: d.scope,
       account_id: d.account_id,
+      chat_id: d.chat_id,
       name: d.name,
       file_name: d.file_name,
       content_type: d.content_type,
@@ -183,29 +269,32 @@ export function createMockDocumentsApi(options: MockOptions): DocumentsApi {
       status_detail: d.status_detail,
       uploaded_by: { user_id: owner.user_id, name: owner.name },
       is_owner: isOwner(d),
-      enabled_for_me:
-        d.scope !== 'organization' || !d.turned_off_by.has(me().user_id),
+      can_edit: canEdit(d, admin),
+      can_delete: canDelete(d, admin),
+      updated_by: d.updated_by,
       created_at: d.created_at,
       updated_at: d.updated_at,
     };
   }
 
   /** Visible to this user, or 404 — never reveals other users' documents. */
-  function find(id: string): StoredDocument {
+  function find(id: string, admin: boolean): StoredDocument {
     const doc = docs.find((d) => d.id === id);
-    if (!doc || !canSee(doc)) fail(404);
+    if (!doc || !canSee(doc, admin)) fail(404);
     return doc;
   }
 
-  /** The guide's edit/delete rule. */
-  async function editable(id: string): Promise<StoredDocument> {
-    const doc = find(id);
-    if (doc.scope === 'organization') {
-      if (!(await options.isAdmin())) fail(401);
-    } else if (!isOwner(doc)) {
-      fail(403);
-    }
-    return doc;
+  /** The guide's edit/delete rules. */
+  async function editable(
+    id: string,
+    action: 'edit' | 'delete'
+  ): Promise<{ doc: StoredDocument; admin: boolean }> {
+    const admin = await isAdmin();
+    const doc = find(id, admin);
+    const allowed =
+      action === 'edit' ? canEdit(doc, admin) : canDelete(doc, admin);
+    if (!allowed) fail(doc.scope === 'organization' ? 401 : 403);
+    return { doc, admin };
   }
 
   function checkName(value: string): string {
@@ -231,7 +320,8 @@ export function createMockDocumentsApi(options: MockOptions): DocumentsApi {
   async function create(
     input: UploadDocumentInput,
     scope: DocumentScope,
-    accountId: string | null
+    accountId: string | null,
+    chatId: string | null = null
   ): Promise<Document> {
     const problem = validateDocumentFile(input.file);
     if (problem) {
@@ -253,6 +343,7 @@ export function createMockDocumentsApi(options: MockOptions): DocumentsApi {
       id: `doc-local-${nextId++}`,
       scope,
       account_id: accountId,
+      chat_id: chatId,
       name,
       file_name: file.name,
       content_type: file.type || 'application/octet-stream',
@@ -264,34 +355,43 @@ export function createMockDocumentsApi(options: MockOptions): DocumentsApi {
       status: 'uploaded',
       status_detail: null,
       owner: { ...me() },
+      updated_by: null,
       created_at: created,
       updated_at: created,
       file: () => file,
-      turned_off_by: new Set(),
     };
     docs.unshift(doc);
-    return toApi(doc);
+    return toApi(doc, await isAdmin());
   }
 
   return {
-    async listForAccount(accountId) {
+    // Like the paged API: the account's documents the user may see plus
+    // every organization document.
+    async listForAccount(accountId, request) {
       await wait();
       ensureSamples(accountId);
-      return docs
-        .filter(
+      const admin = await isAdmin();
+      return page(
+        docs.filter(
           (d) =>
-            d.scope === 'account' && d.account_id === accountId && canSee(d)
-        )
-        .sort(newestFirst)
-        .map(toApi);
+            d.scope === 'organization' ||
+            (d.scope === 'account' &&
+              d.account_id === accountId &&
+              canSee(d, admin))
+        ),
+        request,
+        admin
+      );
     },
 
-    async listOrganization() {
+    async listOrganization(request) {
       await wait();
-      return docs
-        .filter((d) => d.scope === 'organization')
-        .sort(newestFirst)
-        .map(toApi);
+      const admin = await isAdmin();
+      return page(
+        docs.filter((d) => d.scope === 'organization'),
+        request,
+        admin
+      );
     },
 
     async uploadToAccount(accountId, input) {
@@ -308,49 +408,80 @@ export function createMockDocumentsApi(options: MockOptions): DocumentsApi {
 
     async update(id, input: UpdateDocumentInput) {
       await wait();
-      const doc = await editable(id);
+      const { doc, admin } = await editable(id, 'edit');
       if (input.name !== undefined) doc.name = checkName(input.name);
       if (input.instructions !== undefined) {
         doc.instructions = checkInstructions(input.instructions);
       }
       if (input.visibility && doc.scope === 'account') {
-        // Making it Private also clears other users' settings for it.
-        if (input.visibility === 'private') doc.turned_off_by.clear();
         doc.visibility = input.visibility;
       }
       if (input.use_in) {
         const next = input.use_in;
         doc.use_in = FEATURES.filter((f) => next.includes(f));
       }
+      doc.updated_by = me().user_id;
       doc.updated_at = new Date(now()).toISOString();
-      return toApi(doc);
+      return toApi(doc, admin);
     },
 
     async remove(id) {
       await wait();
-      const doc = await editable(id);
+      const { doc } = await editable(id, 'delete');
       docs.splice(docs.indexOf(doc), 1);
-    },
-
-    async setEnabledForMe(id, enabled) {
-      await wait();
-      const doc = find(id);
-      if (doc.scope !== 'organization') {
-        fail(400, 'Only organization documents can be turned on or off.');
-      }
-      if (enabled) doc.turned_off_by.delete(me().user_id);
-      else doc.turned_off_by.add(me().user_id);
-      return toApi(doc);
     },
 
     async download(id) {
       await wait();
-      return find(id).file();
+      return find(id, await isAdmin()).file();
     },
 
     async getUploadRules() {
       await wait();
       return { ...DEFAULT_UPLOAD_RULES };
+    },
+
+    async listChatAttachments(chatId) {
+      await wait();
+      const admin = await isAdmin();
+      return docs
+        .filter((d) => d.chat_id === chatId && isOwner(d))
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        .map((d) => toApi(d, admin));
+    },
+
+    async uploadChatAttachment(chatId, input) {
+      await wait();
+      const known = chatAccounts.get(chatId);
+      if (!known && !input.accountId) {
+        fail(400, 'Name the chat’s account with its first attachment.');
+      }
+      if (known && input.accountId && input.accountId !== known) {
+        fail(400, 'This chat belongs to another account.');
+      }
+      const accountId = known ?? input.accountId!;
+      chatAccounts.set(chatId, accountId);
+      return create(
+        {
+          file: input.file,
+          name: input.file.name,
+          instructions: '',
+          useIn: ['chat'],
+          onProgress: input.onProgress,
+        },
+        'chat',
+        accountId,
+        chatId
+      );
+    },
+
+    async removeChatAttachment(chatId, id) {
+      await wait();
+      const doc = docs.find(
+        (d) => d.id === id && d.chat_id === chatId && isOwner(d)
+      );
+      if (!doc) fail(404);
+      docs.splice(docs.indexOf(doc), 1);
     },
   };
 }

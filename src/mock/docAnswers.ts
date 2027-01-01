@@ -1,13 +1,19 @@
 /**
- * How documents show up in answers and smart columns.
+ * How documents show up in chat answers — the mock's stand-in for
+ * chatquery-api's documents lane (app/services/documents_evidence.py).
  *
- * Chat: a question is answered from documents when it lists them, or when a
- * document matches the question well
- * (its text, name or "when to use" instructions). Otherwise the normal
- * research answer is used.
+ * - Every question searches the documents the user may use on this account:
+ *   organization documents, the account's Public ones and the user's own
+ *   Private ones, and this chat's attachments (chatDocumentsFor).
+ * - Files attached to the message (`document_ids`) come first: "Summarize
+ *   this file" answers from them only. One that is still being read or
+ *   failed gets one short line instead, as chatquery-api does.
+ * - Each cited document is a source with source_type "documents",
+ *   document_id, scope, page_from / page_to / section, and a citation label
+ *   such as "Account document · page 2" or "Chat attachment".
  *
- * Smart columns: a custom column's cell gets one extra sentence from the
- * best-matching document that fed its last refresh.
+ * Smart columns: documents don't feed them in this release (smartColumnNote
+ * returns null; see DOCUMENTS_FEED_SMART_COLUMNS).
  */
 
 import type { ChatSource } from '~/api/client';
@@ -15,16 +21,19 @@ import type { ChatSource } from '~/api/client';
 import { profileFor } from './data/accounts';
 import {
   canSee,
+  chatAttachments,
   chatDocumentsFor,
   documents,
-  enabledForMe,
   feedsSmartColumnsAt,
+  isOwner,
   statusOf,
   type ColumnKind,
   type StoredDocument,
 } from './data/documents';
 import {
   isListQuestion,
+  isSummaryQuestion,
+  leadSentences,
   mentionsFiles,
   rankSentences,
   terms,
@@ -57,52 +66,143 @@ function ownerName(doc: StoredDocument): string {
   return first ? `${first.split(/\s+/)[0]} ${last}` : clean;
 }
 
-function docLabel(doc: StoredDocument): string {
-  if (doc.scope === 'organization') return `Organization document · shared by ${ownerName(doc)}`;
-  return `Account document · ${doc.visibility === 'private' ? 'Private' : 'Public'} · uploaded by ${ownerName(doc)}`;
+// chatquery-api's CITATION_LABELS.
+const CITATION_LABELS: Record<StoredDocument['scope'], string> = {
+  account: 'Account document',
+  organization: 'Organization document',
+  chat: 'Chat attachment',
+};
+
+const PDF = 'application/pdf';
+const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+/** Lines per page of the generated sample PDFs (src/mock/pdf.ts). */
+const LINES_PER_PDF_PAGE = 46;
+
+interface Location {
+  page_from: number | null;
+  page_to: number | null;
+  section: string | null;
 }
 
-function docSource(doc: StoredDocument, index: number): ChatSource {
+/**
+ * Where a cited sentence sits: a page for PDFs, a slide for PowerPoint
+ * (both as page_from/page_to), the heading above it for Word. Other types
+ * (Excel, CSV, text, images) have no location — like chatquery-api.
+ */
+function locate(doc: StoredDocument, sentence?: string): Location {
+  const none = { page_from: null, page_to: null, section: null };
+  if (!sentence || !doc.text) return none;
+  const lines = doc.text.split('\n');
+  const at = lines.findIndex((l) => l.includes(sentence.slice(0, 40)));
+  if (at < 0) return none;
+  if (doc.content_type === PDF) {
+    const page = 1 + Math.floor(at / LINES_PER_PDF_PAGE);
+    return { page_from: page, page_to: page, section: null };
+  }
+  if (doc.content_type === PPTX) {
+    const slide = 1 + lines.slice(0, at + 1).filter((l) => /^#+\s/.test(l)).length - 1;
+    return { page_from: Math.max(1, slide), page_to: Math.max(1, slide), section: null };
+  }
+  if (doc.content_type === DOCX) {
+    const heading = lines
+      .slice(0, at)
+      .reverse()
+      .find((l) => /^#+\s/.test(l));
+    return { ...none, section: heading ? heading.replace(/^#+\s*/, '') : null };
+  }
+  return none;
+}
+
+function locationLabel(loc: Location, doc: StoredDocument): string {
+  if (loc.page_from !== null) {
+    const unit = doc.content_type === PPTX ? 'slide' : 'page';
+    return loc.page_to !== null && loc.page_to !== loc.page_from
+      ? `${unit}s ${loc.page_from}-${loc.page_to}`
+      : `${unit} ${loc.page_from}`;
+  }
+  return loc.section ? `section "${loc.section}"` : '';
+}
+
+/** A document source exactly as chatquery-api sends it. */
+function docSource(doc: StoredDocument, index: number, sentence?: string): ChatSource {
+  const loc = locate(doc, sentence);
+  const where = locationLabel(loc, doc);
   return {
     index,
     title: doc.name,
-    citations: [{ url: '', date: doc.created_at.slice(0, 10), source: docLabel(doc) }],
+    source_type: 'documents',
     url: null,
-    research_group: 'Documents',
+    document_id: doc.id,
+    scope: doc.scope,
+    account_id: doc.account_id,
+    ...loc,
+    citations: [
+      { source: where ? `${CITATION_LABELS[doc.scope]} · ${where}` : CITATION_LABELS[doc.scope], url: null, date: '' },
+    ],
+    research_group: '',
     sub_requirement: '',
     recency: '',
   };
+}
+
+// chatquery-api's notes for attachments it can't use (documents_evidence.py).
+function unavailableLine(doc: StoredDocument): string | null {
+  const status = statusOf(doc);
+  if (status === 'uploaded' || status === 'processing') {
+    return `${doc.file_name} is still being read. Ask again in a moment to include it.`;
+  }
+  if (status === 'failed') {
+    return doc.failed_reason
+      ? `${doc.file_name} couldn't be read: ${doc.failed_reason}`
+      : `${doc.file_name} couldn't be read.`;
+  }
+  if (!doc.text) {
+    // Prototype only: the browser can't extract PDF or image text. The real
+    // service reads both (Azure Document Intelligence).
+    return `(Prototype) ${doc.file_name} is ready, but the prototype can't read text from PDFs or images. Try a Word, PowerPoint, Excel, CSV or text file.`;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
 // "Which documents do we have?"
 // ---------------------------------------------------------------------------
 
-function listAnswer(accountId: string): Answer {
+function listAnswer(accountId: string, chatId: string | null): Answer {
   const p = profileFor(accountId);
   const visible = documents.filter(
-    (d) => canSee(d) && (d.scope === 'organization' || d.account_id === accountId)
+    (d) =>
+      canSee(d) &&
+      (d.scope === 'organization' ||
+        (d.scope === 'account' && d.account_id === accountId) ||
+        (d.scope === 'chat' && !!chatId && d.chat_id === chatId))
   );
-  const usable = chatDocumentsFor(accountId);
+  const usable = chatDocumentsFor(accountId, chatId);
   const usableIds = new Set(usable.map((d) => d.id));
-  const accountDocs = usable.filter((d) => d.scope === 'account');
-  const orgDocs = usable.filter((d) => d.scope === 'organization');
   const sources: ChatSource[] = [];
   const line = (d: StoredDocument) => {
     const index = sources.length + 1;
     sources.push(docSource(d, index));
-    const who = ownerName(d);
     const vis = d.scope === 'account' ? `${d.visibility === 'private' ? 'Private' : 'Public'}, ` : '';
-    return `- **${d.name}**: ${vis}uploaded by ${who} on ${formatDate(d.created_at)} [${index}]`;
+    return `- **${d.name}**: ${vis}uploaded by ${ownerName(d)} on ${formatDate(d.created_at)} [${index}]`;
   };
 
   const parts: string[] = [];
   if (usable.length === 0) {
-    parts.push(`There are no documents I can use for **${p?.name ?? accountId}** yet. Upload one in the account's Documents tab.`);
+    parts.push(
+      `There are no documents I can use for **${p?.name ?? accountId}** yet. Upload one in the account's Documents tab, or attach a file to this chat.`
+    );
   } else {
     parts.push(`I can use ${usable.length} document${usable.length === 1 ? '' : 's'} for **${p?.name ?? accountId}**:`);
-    if (accountDocs.length) parts.push(`### This account\n${accountDocs.map(line).join('\n')}`);
-    if (orgDocs.length) parts.push(`### Organization\n${orgDocs.map(line).join('\n')}`);
+    const groups: [string, StoredDocument[]][] = [
+      ['Attached to this chat', usable.filter((d) => d.scope === 'chat')],
+      ['This account', usable.filter((d) => d.scope === 'account')],
+      ['Organization', usable.filter((d) => d.scope === 'organization')],
+    ];
+    for (const [title, docs] of groups) {
+      if (docs.length) parts.push(`### ${title}\n${docs.map(line).join('\n')}`);
+    }
   }
   const reasons = visible
     .filter((d) => !usableIds.has(d.id))
@@ -111,12 +211,12 @@ function listAnswer(accountId: string): Answer {
       const reason =
         status === 'failed'
           ? 'it could not be read'
-          : status === 'processing'
+          : status === 'uploaded' || status === 'processing'
             ? 'it is still processing'
             : !d.use_in.includes('chat')
-              ? 'chat is not enabled for it'
-              : !enabledForMe(d)
-                ? 'you turned it off'
+              ? '"Use in: Chat" is off'
+              : d.scope === 'account' && d.visibility === 'private' && !isOwner(d)
+                ? "it's someone else's Private document (you see it as an admin or super user, but chat only uses your own and Public ones)"
                 : 'the prototype only reads text from Word, PowerPoint, Excel, CSV and text files';
       return `- ${d.name} (${reason})`;
     });
@@ -125,18 +225,85 @@ function listAnswer(accountId: string): Answer {
 }
 
 // ---------------------------------------------------------------------------
+// Files attached to this message
+// ---------------------------------------------------------------------------
+
+function attachmentAnswer(
+  attached: StoredDocument[],
+  query: string,
+  qTerms: string[]
+): Answer {
+  const sources: ChatSource[] = [];
+  const blocks: string[] = [];
+  const notes: string[] = [];
+  const summary = isSummaryQuestion(query) || qTerms.length === 0;
+
+  for (const doc of attached) {
+    const note = unavailableLine(doc);
+    if (note) {
+      notes.push(note);
+      continue;
+    }
+    const text = doc.text ?? '';
+    const ranked = summary ? [] : rankSentences(text, qTerms);
+    const picked = ranked.length
+      ? ranked.slice(0, 3).map((r) => r.text)
+      : leadSentences(text, 4);
+    const index = sources.length + 1;
+    sources.push(docSource(doc, index, picked[0]));
+    const intro =
+      ranked.length || summary
+        ? `From **${doc.file_name}**:`
+        : `I couldn't find that in **${doc.file_name}**. It covers:`;
+    blocks.push(`${intro}\n\n${picked.map((t) => `- ${t} [${index}]`).join('\n')}`);
+  }
+  if (blocks.length === 0) {
+    blocks.push("I can't use the attached file for this answer.");
+  }
+  return {
+    answer: [...blocks, ...notes.map((n) => `_${n}_`)].join('\n\n'),
+    sources,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Entry point for /query
 // ---------------------------------------------------------------------------
 
-export function documentAnswer(accountId: string, query: string): Answer | null {
-  if (isListQuestion(query)) return listAnswer(accountId);
+export interface DocumentQuestion {
+  accountId: string;
+  query: string;
+  /** The chat the question is in (its attachments are searched). */
+  chatId?: string | null;
+  /** Attachments sent with this message (chatquery-api's document_ids). */
+  documentIds?: string[];
+}
+
+export function documentAnswer({
+  accountId,
+  query,
+  chatId = null,
+  documentIds = [],
+}: DocumentQuestion): Answer | null {
+  if (isListQuestion(query)) return listAnswer(accountId, chatId);
 
   const qTerms = terms(query);
+
+  // Only this chat's attachments uploaded by the user count; any other id is
+  // ignored, so a guessed id reaches nothing.
+  if (chatId && documentIds.length) {
+    const mine = new Map(chatAttachments(chatId).map((d) => [d.id, d]));
+    const attached = [...new Set(documentIds)]
+      .map((id) => mine.get(id))
+      .filter((d): d is StoredDocument => !!d);
+    if (attached.length) return attachmentAnswer(attached, query, qTerms);
+  }
+
   const fileish = mentionsFiles(query);
   if (qTerms.length === 0 && !fileish) return null;
 
   const threshold = fileish ? 2 : 3;
-  const candidates = chatDocumentsFor(accountId)
+  const candidates = chatDocumentsFor(accountId, chatId)
     .map((doc) => {
       const ranked = rankSentences(doc.text ?? '', qTerms);
       const best = ranked[0]?.score ?? 0;
@@ -155,8 +322,8 @@ export function documentAnswer(accountId: string, query: string): Answer | null 
   const bullets: string[] = [];
   for (const c of candidates) {
     const index = sources.length + 1;
-    sources.push(docSource(c.doc, index));
     const top = c.ranked.filter((s) => s.score >= Math.max(1, c.best - 1)).slice(0, 3);
+    sources.push(docSource(c.doc, index, top[0]?.text));
     for (const s of top) bullets.push(`- ${s.text} [${index}]`);
   }
   const name = profileFor(accountId)?.name;

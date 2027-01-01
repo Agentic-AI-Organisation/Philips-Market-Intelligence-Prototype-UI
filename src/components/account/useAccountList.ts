@@ -1,8 +1,11 @@
+import { useQuery, type QueryKey } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { isAccountNotFound } from '~/api/client';
 import { pageCount } from '~/api/pagination';
 import { useAccountNotFoundReporter } from '~/components/account/accountAccess';
 import type { ServerPagination } from '~/components/pagination/useServerPagination';
+import { useAppQueryClient } from '~/utils/useCachedQuery';
 
 export interface AccountList<T> extends ServerPagination<T> {
   /** Every row the endpoint returned (null until the first load succeeds). */
@@ -17,44 +20,41 @@ export interface AccountList<T> extends ServerPagination<T> {
  * filters, sorts and pages it in the browser. Returns the same shape as
  * useServerPagination so PagedTable renders both alike.
  *
- * `load` and `select` must be memoized: a new `load` refetches; a new
- * `select` (search / filter / sort changed) returns to page 1.
+ * `load` and `select` must be memoized: a new `select` (search / filter /
+ * sort changed) returns to page 1. The whole list is cached under
+ * `cacheKey` (e.g. ['contacts', accountId]), so reopening the tab within
+ * staleTime shows it at once; `cacheKey` must change whenever `load`'s
+ * inputs do.
  */
 export function useAccountList<T>(
   load: () => Promise<T[]>,
   select: (rows: T[]) => T[],
-  initialPageSize: number
+  initialPageSize: number,
+  cacheKey: QueryKey
 ): AccountList<T> {
-  const [all, setAll] = useState<T[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
+  const client = useAppQueryClient();
+  const query = useQuery({ queryKey: cacheKey, queryFn: load }, client);
   const [page, setPageState] = useState(1);
   const [pageSize, setPageSizeState] = useState(initialPageSize);
-  const requestIdRef = useRef(0);
   const reportAccountNotFound = useAccountNotFoundReporter();
   const reportRef = useRef(reportAccountNotFound);
   reportRef.current = reportAccountNotFound;
 
+  // The account itself is gone: the Account page says so instead (reported
+  // from an effect — it updates the Account page's state); meanwhile this
+  // list keeps loading rather than flashing its own error.
+  const accountGone = isAccountNotFound(query.error);
   useEffect(() => {
-    const requestId = ++requestIdRef.current;
-    setLoading(true);
-    setError(null);
-    load()
-      .then((rows) => {
-        if (requestId !== requestIdRef.current) return;
-        setAll(rows);
-        setLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (requestId !== requestIdRef.current) return;
-        setAll(null);
-        // The account itself is gone: the Account page says so instead.
-        if (reportRef.current(err)) return;
-        setError(err instanceof Error ? err.message : 'Something went wrong.');
-        setLoading(false);
-      });
-  }, [load, reloadKey]);
+    if (query.error) reportRef.current(query.error);
+  }, [query.error]);
+  const all = query.data ?? null;
+  const loading = query.isPending || accountGone;
+  const error =
+    query.error && !accountGone
+      ? query.error instanceof Error
+        ? query.error.message
+        : 'Something went wrong.'
+      : null;
 
   // Search / filter / sort changed → page 1 (during render, like
   // useServerPagination, so a stale page never shows).
@@ -80,7 +80,10 @@ export function useAccountList<T>(
     },
     [initialPageSize]
   );
-  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
+  const { refetch } = query;
+  const reload = useCallback(() => {
+    void refetch();
+  }, [refetch]);
 
   return {
     all,

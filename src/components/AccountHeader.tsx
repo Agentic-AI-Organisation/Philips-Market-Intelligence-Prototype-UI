@@ -1,10 +1,10 @@
 import { MapPin } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { api, type ClientDetail } from '~/api/client';
+import { api, clientDetailQueryKey, type ClientDetail } from '~/api/client';
 import { AccountLogo } from '~/components/AccountLogo';
 import { useClientContext } from '~/context/ClientContext';
+import { useCachedQuery } from '~/utils/useCachedQuery';
 
 function locationLabel(
   location: ClientDetail['location'] | undefined
@@ -26,34 +26,13 @@ export function AccountHeader({
   tabs?: ReactNode;
 }) {
   const { clients, selectedAccountName } = useClientContext();
-  const [detail, setDetail] = useState<ClientDetail | null>(null);
   // Location is the only thing this component needs beyond what
-  // ClientContext already has, so cache it per account — otherwise every
-  // account switch re-fetched and blanked it out even on a revisit.
-  const cacheRef = useRef<Map<string, ClientDetail>>(new Map());
-
-  useEffect(() => {
-    const cached = cacheRef.current.get(accountId);
-    if (cached) {
-      setDetail(cached);
-      return;
-    }
-    let cancelled = false;
-    setDetail(null);
-    api
-      .clientDetail(accountId)
-      .then((d) => {
-        if (cancelled) return;
-        cacheRef.current.set(accountId, d);
-        setDetail(d);
-      })
-      .catch(() => {
-        if (!cancelled) setDetail(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [accountId]);
+  // ClientContext already has. Cached per account (the same entry the
+  // Account page's access check reads), so a revisit shows it at once.
+  const { data: detail } = useCachedQuery<ClientDetail>({
+    queryKey: clientDetailQueryKey(accountId),
+    queryFn: () => api.clientDetail(accountId),
+  });
 
   // Name is already known synchronously from ClientContext (the account
   // picker couldn't have selected it otherwise), so show it immediately

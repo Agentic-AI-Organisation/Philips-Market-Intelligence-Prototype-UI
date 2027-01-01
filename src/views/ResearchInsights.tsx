@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { Loader2, PlayCircle } from 'lucide-react';
 import {
   useCallback,
@@ -11,6 +12,7 @@ import { useSearchParams } from '~/prototype/router';
 import {
   api,
   humanize,
+  RESEARCH_GROUPS_QUERY_KEY,
   type GroupOutputEntry,
   type GroupSummaryEntry,
   type ResearchGroup,
@@ -59,7 +61,8 @@ export function ResearchInsights() {
   const [searchParams, setSearchParams] = useSearchParams();
   // Account sections, kept in the URL (?tab=insights, ?tab=notes, …) so a
   // refresh or a shared link reopens the same tab. Other params (e.g. group)
-  // are kept; the Notes tab's own page params (note, mode) are not.
+  // are kept; the Notes tab's own page params (note, mode) and the Insights
+  // tab's linked insight (insight) are not.
   const tabParam = searchParams.get('tab');
   const activeTab: AccountTabId =
     tabParam && URL_TABS.has(tabParam)
@@ -70,29 +73,61 @@ export function ResearchInsights() {
       const next = new URLSearchParams(prev);
       next.delete('note');
       next.delete('mode');
+      next.delete('insight');
       if (tab === 'intelligence') next.delete('tab');
       else next.set('tab', tab);
       return next;
     });
+  // ?tab=insights&insight={id}: the open insight — clicked in the list or
+  // opened by a link (e.g. a notification email's "View insight"), so a
+  // refresh or shared URL reopens it. Opening and closing replace the
+  // history entry, so Back leaves the page rather than stepping through
+  // every insight viewed.
+  const linkedInsightId = searchParams.get('insight');
+  const setLinkedInsight = useCallback(
+    (insightId: number | null) =>
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (insightId === null) next.delete('insight');
+          else next.set('insight', String(insightId));
+          return next;
+        },
+        { replace: true }
+      ),
+    [setSearchParams]
+  );
+  const openLinkedInsight = useCallback(
+    (insightId: number) => setLinkedInsight(insightId),
+    [setLinkedInsight]
+  );
+  const closeLinkedInsight = useCallback(
+    () => setLinkedInsight(null),
+    [setLinkedInsight]
+  );
   const isSchedulingAdmin = useIsSchedulingAdmin();
   const isChatAdmin = useIsChatAdmin();
   // Same rule as the Settings menu: hidden only once the user is confirmed
   // to be neither a scheduling admin nor a chat admin.
   const canRunNow = !(isSchedulingAdmin === false && isChatAdmin === false);
 
-  const [groups, setGroups] = useState<ResearchGroup[] | undefined>(undefined);
-  useEffect(() => {
-    api
-      .groups()
-      .then(setGroups)
-      .catch(() => setGroups([]));
-  }, []);
+  // Global, static reference data (same for every account) — cached under
+  // RESEARCH_GROUPS_QUERY_KEY so a revisit to this tab reads from cache
+  // instead of refetching, and prefetched in the background right after
+  // login (see main.tsx) so the first visit is often already warm too.
+  // Defaults to [] once settled (success or error) rather than staying
+  // undefined forever on failure, same as the old .catch(() => setGroups([])).
+  const { data: groupsData, isPending: groupsPending } = useQuery<
+    ResearchGroup[]
+  >({
+    queryKey: RESEARCH_GROUPS_QUERY_KEY,
+    queryFn: () => api.groups(),
+  });
+  const groups = groupsData ?? [];
 
   const activeGroupId =
-    searchParams.get('group') || groups?.[0]?.research_group_id;
-  const activeGroup = groups?.find(
-    (g) => g.research_group_id === activeGroupId
-  );
+    searchParams.get('group') || groups[0]?.research_group_id;
+  const activeGroup = groups.find((g) => g.research_group_id === activeGroupId);
 
   // Every research area of every account is its own "tab" with its own run.
   // All run state below is stored per pair key, so one tab's run can never
@@ -322,7 +357,7 @@ export function ResearchInsights() {
     );
   }
 
-  if (groups === undefined) {
+  if (groupsPending) {
     return <CenteredLoading label="Loading requirement groups…" />;
   }
 
@@ -388,6 +423,9 @@ export function ResearchInsights() {
             <AccountInsights
               key={selectedAccountId}
               accountId={selectedAccountId}
+              linkedInsightId={linkedInsightId}
+              onLinkedInsightOpen={openLinkedInsight}
+              onLinkedInsightClose={closeLinkedInsight}
             />
           </div>
         ) : activeTab === 'opportunities' ? (
@@ -505,7 +543,9 @@ export function ResearchInsights() {
                   )}
 
                   {summaryEntry !== undefined && (
-                    <SummaryPanel entry={summaryEntry} />
+                    <div className="rise-in">
+                      <SummaryPanel entry={summaryEntry} />
+                    </div>
                   )}
                 </>
               )}
@@ -549,8 +589,10 @@ export function ResearchInsights() {
                   )
                 ) : (
                   <div
-                    // Previous results stay readable, faded, during a run.
-                    className={`grid animate-fade-in grid-cols-1 gap-4 transition-opacity ${
+                    // Cards rise in one after another, like the Insights
+                    // list. Previous results stay readable, faded, during a
+                    // run.
+                    className={`rise-in-stagger grid grid-cols-1 gap-4 transition-opacity ${
                       isRunning ? 'opacity-50' : ''
                     }`}
                   >

@@ -71,7 +71,10 @@ export function AccountOpportunities({
       selectOpportunities(rows, { query, stage, closeYear }, sort),
     [query, stage, closeYear, sort]
   );
-  const list = useAccountList(load, select, PAGE_SIZE_OPTIONS[0]);
+  const list = useAccountList(load, select, PAGE_SIZE_OPTIONS[0], [
+    'opportunities',
+    accountId,
+  ]);
 
   // Stage is free text in the CRM, so the options come from the account's
   // own data.

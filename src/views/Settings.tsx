@@ -12,6 +12,7 @@ import { Toaster } from '~/components/admin/Toasts';
 import {
   SCHEDULING_ADMIN_ROLE,
   useIsChatAdmin,
+  useIsDocumentsAdmin,
   useIsSchedulingAdmin,
 } from '~/utils/adminRole';
 
@@ -27,8 +28,9 @@ const SECTIONS = [
   { id: 'documents', label: 'Documents', icon: FileText },
 ] as const;
 
-/** Sections shown greyed out in the menu, reachable only by their URL. */
-const URL_ONLY_SECTIONS: ReadonlySet<string> = new Set(['documents']);
+/** Sections shown greyed out in the menu, reachable only by their URL
+ * (e.g. add 'documents' to hide a section that isn't released yet). */
+const URL_ONLY_SECTIONS: ReadonlySet<string> = new Set();
 
 export function AccessDeniedPanel({ role }: { role: string }) {
   return (
@@ -50,8 +52,17 @@ export function AccessDeniedPanel({ role }: { role: string }) {
 export function SettingsIndexRedirect() {
   const isSchedulingAdmin = useIsSchedulingAdmin();
   const isChatAdmin = useIsChatAdmin();
+  const isDocumentsAdmin = useIsDocumentsAdmin();
   if (isSchedulingAdmin === false && isChatAdmin !== false) {
     return <Navigate to="system-prompts" replace />;
+  }
+  // Super users (acc_int.superuser) only have Documents.
+  if (
+    isSchedulingAdmin === false &&
+    isChatAdmin === false &&
+    isDocumentsAdmin === true
+  ) {
+    return <Navigate to="documents" replace />;
   }
   return <Navigate to="research" replace />;
 }
@@ -59,21 +70,34 @@ export function SettingsIndexRedirect() {
 export function Settings() {
   const isSchedulingAdmin = useIsSchedulingAdmin();
   const isChatAdmin = useIsChatAdmin();
+  const isDocumentsAdmin = useIsDocumentsAdmin();
   const { pathname } = useLocation();
 
   return (
     // Side gutter comes from Layout's <main> (16px), like every page.
     <div className="flex flex-col gap-1">
       {/* Page heading on its own row, so the menu and the section below it
-          start on the same line. */}
-      <h1 className="text-lg leading-5 font-semibold text-gray-900">
-        Settings
-      </h1>
-      {isSchedulingAdmin === false && isChatAdmin === false ? (
+          start on the same line. It stays pinned while the page scrolls,
+          with the canvas colour behind it so content scrolls under it.
+          Sticky offsets count from inside <main>'s top padding (pt-3,
+          12px), so -top-3 pins it to <main>'s very top edge; -mt-3/pt-3
+          make it cover that padding strip too. It stays inside the side
+          gutters (nothing scrolls there), so it doesn't cover the sidebar's
+          collapse button, which overlaps the left gutter. */}
+      <div className="sticky -top-3 z-20 -mt-3 bg-canvas pt-3">
+        <h1 className="text-lg leading-5 font-semibold text-gray-900">
+          Settings
+        </h1>
+      </div>
+      {isSchedulingAdmin === false &&
+      isChatAdmin === false &&
+      isDocumentsAdmin === false ? (
         <AccessDeniedPanel role={SCHEDULING_ADMIN_ROLE} />
       ) : (
         <div className="flex flex-col gap-3 md:flex-row md:items-start">
-          {/* Only the menu sticks while the section scrolls. */}
+          {/* The menu sticks too, just below the heading, where it already
+              sits (h1 20px + gap-1 = 24px below <main>'s padding), so
+              neither moves while the section scrolls. */}
           <div className="md:sticky md:top-6 md:w-56 md:shrink-0">
             <nav
               aria-label="Settings sections"
@@ -82,11 +106,13 @@ export function Settings() {
               {SECTIONS.filter((section) =>
                 section.id === 'system-prompts'
                   ? isChatAdmin !== false
-                  : isSchedulingAdmin !== false
+                  : section.id === 'documents'
+                    ? isDocumentsAdmin !== false
+                    : isSchedulingAdmin !== false
               ).map((section) => {
                 const Icon = section.icon;
-                // Documents isn't clickable yet: it opens only from its URL
-                // (#/settings/documents), and then shows as the active item.
+                // A URL-only section isn't clickable: it opens only from its
+                // URL (#/settings/<id>), and then shows as the active item.
                 if (
                   URL_ONLY_SECTIONS.has(section.id) &&
                   !pathname.startsWith(`/settings/${section.id}`)
@@ -110,9 +136,7 @@ export function Settings() {
                     className={({ isActive }) =>
                       `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500 ${
                         isActive
-                          ? // Left accent bar like the main sidebar, only when
-                            // the menu is vertical (it's a horizontal row below md).
-                            'bg-brand-50 text-brand-700 md:shadow-[inset_3px_0_0_0_rgb(var(--color-brand-600))]'
+                          ? 'bg-brand-50 text-brand-700'
                           : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
                       }`
                     }

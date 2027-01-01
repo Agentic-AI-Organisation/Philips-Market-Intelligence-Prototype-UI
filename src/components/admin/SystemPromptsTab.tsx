@@ -1,5 +1,5 @@
 import { MessageSquarePlus, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { ApiError } from '~/api/client';
 import {
@@ -15,6 +15,7 @@ import {
   isAccessDenied,
   useIsChatAdmin,
 } from '~/utils/adminRole';
+import { useCachedQuery } from '~/utils/useCachedQuery';
 
 import { ConfirmDialog } from './ConfirmDialog';
 import { Sheet } from './Sheet';
@@ -24,48 +25,32 @@ const QUICK_PROMPT_CAP = 3;
 
 export function SystemPromptsTab() {
   const chatAdmin = useIsChatAdmin();
-  const [prompts, setPrompts] = useState<SystemPrompt[] | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshKey, setRefreshKey] = useState(0);
+  // Shared with the Prompt library's System tab: a change here shows there.
+  const {
+    data: prompts,
+    loading,
+    error,
+    reload: revalidate,
+  } = useCachedQuery<SystemPrompt[]>({
+    queryKey: ['systemPrompts'],
+    queryFn: () => promptsApi.listSystemPrompts(),
+    errorMessage: (err) =>
+      isAccessDenied(err)
+        ? accessDeniedMessage(SCHEDULING_ADMIN_ROLE)
+        : err instanceof Error
+          ? err.message
+          : 'Failed to load system prompts',
+  });
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<SystemPrompt | null>(null);
   const [deleting, setDeleting] = useState<SystemPrompt | null>(null);
   const [pendingQuick, setPendingQuick] = useState<Set<number>>(new Set());
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    promptsApi
-      .listSystemPrompts()
-      .then((list) => {
-        if (cancelled) return;
-        setPrompts(list);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(
-          isAccessDenied(err)
-            ? accessDeniedMessage(SCHEDULING_ADMIN_ROLE)
-            : err instanceof Error
-              ? err.message
-              : 'Failed to load system prompts'
-        );
-        setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshKey]);
-
   if (chatAdmin === false) {
     return <AccessDeniedPanel role={SCHEDULING_ADMIN_ROLE} />;
   }
 
-  const revalidate = () => setRefreshKey((k) => k + 1);
   const quickCount = (prompts ?? []).filter((p) => p.is_quick_prompt).length;
 
   function openCreate() {

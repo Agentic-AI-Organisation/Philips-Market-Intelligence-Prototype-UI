@@ -2,14 +2,20 @@ import { axiosInstance, isAPIError } from '~/utils/apiClient';
 import { appConfigs } from '~/utils/appConfig';
 
 import { ApiError, errorCodeOf } from './client';
+import {
+  toPageResponse,
+  type PageRequest,
+  type PageResponse,
+} from './pagination';
 
 // Documents on research-api (see "Documents API (UI integration guide)").
 // Account documents: the signed-in user's own plus everyone's Public ones.
-// Organization documents: uploaded by administrators, visible to everyone,
-// with a per-user on/off switch for chats. The backend enforces every
-// permission; the UI only hides actions the user can't take.
+// Organization documents: uploaded by administrators, used for everyone.
+// Chat attachments: files attached to one chat's questions. The backend
+// enforces every permission and says what the user may do (can_edit /
+// can_delete); the UI only hides actions the user can't take.
 
-export type DocumentScope = 'account' | 'organization';
+export type DocumentScope = 'account' | 'organization' | 'chat';
 export type DocumentVisibility = 'private' | 'public';
 export type DocumentFeature = 'chat' | 'smart_columns';
 export type DocumentStatus = 'uploaded' | 'processing' | 'ready' | 'failed';
@@ -19,6 +25,8 @@ export interface Document {
   scope: DocumentScope;
   /** null for organization documents. */
   account_id: string | null;
+  /** Set only for chat attachments. */
+  chat_id: string | null;
   /** Display name, 1–120 characters. */
   name: string;
   /** Original file name, used for downloads. */
@@ -35,16 +43,86 @@ export interface Document {
   /** Reason, when status is "failed". */
   status_detail: string | null;
   uploaded_by: { user_id: string; name: string | null };
-  /** The signed-in user uploaded it. */
+  /** The signed-in user uploaded it (only used to show "You"). */
   is_owner: boolean;
-  /** Organization documents: this user's "Use in my chats" switch. */
-  enabled_for_me: boolean;
+  /** The signed-in user may edit its details / replace its file. */
+  can_edit: boolean;
+  /** The signed-in user may delete it. */
+  can_delete: boolean;
+  /** User id of the last person who edited it; null if never edited. */
+  updated_by: string | null;
   created_at: string;
   updated_at: string;
 }
 
-export interface DocumentList {
-  documents: Document[];
+/**
+ * Search, filters and order for a document list, applied by the server
+ * (GET /accounts/{id}/documents and GET /documents/organization). Leave a
+ * field out for "no filter".
+ */
+export interface DocumentListQuery {
+  /** Name, file name, notes or uploader name contains this. */
+  search?: string;
+  /** Account list only: private / public account documents, or organization ones. */
+  visibility?: 'private' | 'public' | 'organization';
+  uploadedBy?: 'me' | 'others';
+  useIn?: DocumentFeature;
+  /** Default created_at. name ignores upper/lower case. */
+  sort?: 'created_at' | 'name';
+  /** Default desc. */
+  order?: 'asc' | 'desc';
+}
+
+export type DocumentListRequest = PageRequest & DocumentListQuery;
+export type DocumentsPage = PageResponse<Document>;
+
+/** Rows per page in the Documents lists (the server's default is 25). */
+export const DOCUMENTS_PAGE_SIZE = 25;
+/** The server refuses a bigger page. */
+export const DOCUMENTS_MAX_LIMIT = 100;
+/** The server refuses a longer search. */
+export const DOCUMENT_SEARCH_MAX = 200;
+
+/** Query-string params for a list request; only the fields that are set. */
+export function documentListParams(
+  request: DocumentListRequest
+): Record<string, string | number> {
+  const params: Record<string, string | number> = {
+    offset: Math.max(0, request.offset),
+  };
+  if (request.limit !== undefined) {
+    params.limit = Math.min(Math.max(1, request.limit), DOCUMENTS_MAX_LIMIT);
+  }
+  const search = request.search?.trim().slice(0, DOCUMENT_SEARCH_MAX);
+  if (search) params.search = search;
+  if (request.visibility) params.visibility = request.visibility;
+  if (request.uploadedBy) params.uploaded_by = request.uploadedBy;
+  if (request.useIn) params.use_in = request.useIn;
+  if (request.sort) params.sort = request.sort;
+  if (request.order) params.order = request.order;
+  return params;
+}
+
+/**
+ * A list response as a page. The paged API answers { items, total, limit,
+ * offset }; an older server still answers { documents } (everything, not
+ * filtered), shown as one page so the tab keeps working until it's updated.
+ */
+export function toDocumentsPage(
+  raw: unknown,
+  request: DocumentListRequest
+): DocumentsPage {
+  const legacy = (raw as { documents?: unknown } | null)?.documents;
+  if (Array.isArray(legacy)) {
+    const items = legacy as Document[];
+    return {
+      items,
+      total: items.length,
+      limit: Math.max(items.length, 1),
+      offset: 0,
+    };
+  }
+  return toPageResponse<Document>(raw, request);
 }
 
 export const DOCUMENT_NAME_MAX = 120;
@@ -52,11 +130,8 @@ export const DOCUMENT_INSTRUCTIONS_MAX = 1000;
 export const DOCUMENT_MAX_BYTES = 50 * 1024 * 1024;
 export const DOCUMENT_EXTENSIONS = [
   'pdf',
-  'doc',
   'docx',
-  'xls',
   'xlsx',
-  'ppt',
   'pptx',
   'csv',
   'txt',
@@ -80,6 +155,8 @@ export interface UploadRules {
   batch_max_files: number;
   /** Most bytes ticked for one upload. */
   batch_max_bytes: number;
+  /** Most files attached to one chat message. */
+  chat_attachment_max_files: number;
   name_max: number;
   instructions_max: number;
 }
@@ -91,6 +168,7 @@ export const DEFAULT_UPLOAD_RULES: UploadRules = {
   zip_max_bytes: 50 * 1024 * 1024,
   batch_max_files: 15,
   batch_max_bytes: 500 * 1024 * 1024,
+  chat_attachment_max_files: 5,
   name_max: DOCUMENT_NAME_MAX,
   instructions_max: DOCUMENT_INSTRUCTIONS_MAX,
 };
@@ -106,6 +184,14 @@ export interface UploadDocumentInput {
   onProgress?: (percent: number) => void;
 }
 
+export interface UploadChatAttachmentInput {
+  file: File;
+  /** The chat's target account; only while the chat has no messages yet. */
+  accountId?: string;
+  /** 0–100 while the file is sent. */
+  onProgress?: (percent: number) => void;
+}
+
 /** Only the fields that change; `use_in` replaces the whole list. */
 export interface UpdateDocumentInput {
   name?: string;
@@ -115,8 +201,13 @@ export interface UpdateDocumentInput {
 }
 
 export interface DocumentsApi {
-  listForAccount(accountId: string): Promise<Document[]>;
-  listOrganization(): Promise<Document[]>;
+  /** One page of an account's Documents tab (its documents + organization ones). */
+  listForAccount(
+    accountId: string,
+    request: DocumentListRequest
+  ): Promise<DocumentsPage>;
+  /** One page of organization documents (Settings → Documents). */
+  listOrganization(request: DocumentListRequest): Promise<DocumentsPage>;
   uploadToAccount(
     accountId: string,
     input: UploadDocumentInput
@@ -124,9 +215,14 @@ export interface DocumentsApi {
   uploadOrganization(input: UploadDocumentInput): Promise<Document>;
   update(id: string, input: UpdateDocumentInput): Promise<Document>;
   remove(id: string): Promise<void>;
-  setEnabledForMe(id: string, enabled: boolean): Promise<Document>;
   download(id: string): Promise<Blob>;
   getUploadRules(): Promise<UploadRules>;
+  listChatAttachments(chatId: string): Promise<Document[]>;
+  uploadChatAttachment(
+    chatId: string,
+    input: UploadChatAttachmentInput
+  ): Promise<Document>;
+  removeChatAttachment(chatId: string, id: string): Promise<void>;
 }
 
 // ---- Helpers shared by the UI (and the local mock) -----------------------
@@ -174,6 +270,13 @@ export function documentFileIssue(
   return null;
 }
 
+/** Office formats the server no longer takes (415). */
+const OLD_OFFICE_EXTENSIONS: ReadonlySet<string> = new Set([
+  'doc',
+  'xls',
+  'ppt',
+]);
+
 /**
  * Same type/size rules as the backend, checked before uploading so the user
  * sees the message straight away (the gateway may reject oversized files
@@ -185,7 +288,9 @@ export function validateDocumentFile(
 ): string | null {
   switch (documentFileIssue(file, rules)) {
     case 'type':
-      return `“${file.name}” isn’t a supported type. Use a PDF, Word, PowerPoint, Excel, CSV, text or image file.`;
+      return OLD_OFFICE_EXTENSIONS.has(fileExtension(file.name))
+        ? `“${file.name}” isn’t a supported type. Old .doc, .xls and .ppt files must be saved as .docx, .xlsx or .pptx first.`
+        : `“${file.name}” isn’t a supported type. Use a PDF, Word, PowerPoint, Excel, CSV, text or image file.`;
     case 'empty':
       return `“${file.name}” is empty.`;
     case 'size':
@@ -215,21 +320,6 @@ export function personName(user: Document['uploaded_by']): string {
   return first ? `${first.split(/\s+/)[0]} ${last}` : clean;
 }
 
-/**
- * Whether to offer Edit details / Delete: only to the person who uploaded
- * the document, on the account page and in Settings alike. Organization
- * documents also need the uploader to still be an administrator. `isAdmin`
- * null = role not resolved yet → hide. The backend allows any administrator
- * to change organization documents; the UI is stricter.
- */
-export function canManageDocument(
-  doc: Pick<Document, 'scope' | 'is_owner'>,
-  isAdmin: boolean | null
-): boolean {
-  if (!doc.is_owner) return false;
-  return doc.scope !== 'organization' || isAdmin === true;
-}
-
 // ---- Errors --------------------------------------------------------------
 
 type ErrorBody = { error_desc?: unknown; detail?: unknown; message?: unknown };
@@ -254,6 +344,14 @@ function messageFromBody(body: ErrorBody | undefined): string | undefined {
   }
   return undefined;
 }
+
+/** Shown when a security check in front of research-api refuses an upload. */
+export const UPLOAD_BLOCKED_MESSAGE =
+  'This file was blocked by the network’s security check. Try another file or contact support.';
+
+/** 404 with error_code 4064: another user's chat, or an archived one. */
+export const CHAT_NOT_FOUND_CODE = 4064;
+export const CHAT_NOT_FOUND_MESSAGE = 'This chat is no longer available.';
 
 /** Readable fallbacks when the backend gives no reason. */
 export function documentErrorMessage(status: number): string {
@@ -288,10 +386,29 @@ function readBlobText(blob: Blob): Promise<string> {
   });
 }
 
-async function toApiError(error: unknown): Promise<unknown> {
+interface CallOptions {
+  /** A file upload: a 403 without a JSON body is a firewall block. */
+  upload?: boolean;
+  /** A chat endpoint: error_code 4064 means the chat is gone. */
+  chat?: boolean;
+}
+
+async function toApiError(
+  error: unknown,
+  options: CallOptions = {}
+): Promise<unknown> {
   if (!isAPIError(error)) return error;
   const status = error.response?.status ?? 0;
-  let body = error.response?.data as ErrorBody | Blob | undefined;
+  let body = error.response?.data as ErrorBody | Blob | string | undefined;
+  // A security check in front of the API (e.g. a firewall) answers some
+  // uploads with an HTML page instead of the API's JSON error.
+  if (
+    options.upload &&
+    status === 403 &&
+    (body === undefined || body === null || typeof body === 'string')
+  ) {
+    return new ApiError(status, UPLOAD_BLOCKED_MESSAGE);
+  }
   // Downloads use responseType 'blob', so their error bodies are Blobs too.
   if (typeof Blob !== 'undefined' && body instanceof Blob) {
     try {
@@ -300,19 +417,29 @@ async function toApiError(error: unknown): Promise<unknown> {
       body = undefined;
     }
   }
+  const json =
+    body && typeof body === 'object' && !(body instanceof Blob)
+      ? body
+      : undefined;
+  const code = errorCodeOf(json);
+  if (options.chat && code === CHAT_NOT_FOUND_CODE) {
+    return new ApiError(status, CHAT_NOT_FOUND_MESSAGE, code);
+  }
   return new ApiError(
     status,
-    messageFromBody(body as ErrorBody | undefined) ??
-      documentErrorMessage(status),
-    errorCodeOf(body)
+    messageFromBody(json) ?? documentErrorMessage(status),
+    code
   );
 }
 
-async function call<T>(run: () => Promise<{ data: T }>): Promise<T> {
+async function call<T>(
+  run: () => Promise<{ data: T }>,
+  options?: CallOptions
+): Promise<T> {
   try {
     return (await run()).data;
   } catch (error) {
-    throw await toApiError(error);
+    throw await toApiError(error, options);
   }
 }
 
@@ -331,36 +458,59 @@ function uploadForm(
   return form;
 }
 
-function upload(url: string, form: FormData, onProgress?: (p: number) => void) {
+function upload(
+  url: string,
+  form: FormData,
+  onProgress?: (p: number) => void,
+  options: CallOptions = {}
+) {
   // No Content-Type header: the browser adds the multipart boundary.
-  return call(() =>
-    axiosInstance.post<Document>(url, form, {
-      onUploadProgress: (e) => {
-        if (onProgress && e.total) {
-          onProgress(Math.min(100, Math.round((e.loaded / e.total) * 100)));
-        }
-      },
-    })
+  return call(
+    () =>
+      axiosInstance.post<Document>(url, form, {
+        onUploadProgress: (e) => {
+          if (onProgress && e.total) {
+            onProgress(Math.min(100, Math.round((e.loaded / e.total) * 100)));
+          }
+        },
+      }),
+    { ...options, upload: true }
   );
 }
 
 const docPath = (id: string) => `/documents/${encodeURIComponent(id)}`;
 const accountPath = (id: string) =>
   `/accounts/${encodeURIComponent(id)}/documents`;
+const chatPath = (chatId: string) =>
+  `/chats/${encodeURIComponent(chatId)}/attachments`;
 
 export const httpDocumentsApi: DocumentsApi = {
-  /** GET /accounts/{id}/documents — own + everyone's Public, newest first. */
-  listForAccount: async (accountId) =>
-    (await call(() => axiosInstance.get<DocumentList>(accountPath(accountId))))
-      .documents ?? [],
-
-  /** GET /documents/organization — with this user's enabled_for_me. */
-  listOrganization: async () =>
-    (
+  /**
+   * GET /accounts/{id}/documents?limit&offset[&search&visibility&uploaded_by
+   * &use_in&sort&order] — one page of the account's documents the user may
+   * see (own + everyone's Public; managers: all) and every organization
+   * document: { items, total, limit, offset }.
+   */
+  listForAccount: async (accountId, request) =>
+    toDocumentsPage(
       await call(() =>
-        axiosInstance.get<DocumentList>('/documents/organization')
-      )
-    ).documents ?? [],
+        axiosInstance.get<unknown>(accountPath(accountId), {
+          params: documentListParams(request),
+        })
+      ),
+      request
+    ),
+
+  /** GET /documents/organization — the same, organization documents only. */
+  listOrganization: async (request) =>
+    toDocumentsPage(
+      await call(() =>
+        axiosInstance.get<unknown>('/documents/organization', {
+          params: documentListParams(request),
+        })
+      ),
+      request
+    ),
 
   /** POST /accounts/{id}/documents (multipart) → 201 Document. */
   uploadToAccount: (accountId, input) =>
@@ -383,12 +533,6 @@ export const httpDocumentsApi: DocumentsApi = {
     await call(() => axiosInstance.delete(docPath(id)));
   },
 
-  /** PUT /documents/{id}/preference — organization documents, this user. */
-  setEnabledForMe: (id, enabled) =>
-    call(() =>
-      axiosInstance.put<Document>(`${docPath(id)}/preference`, { enabled })
-    ),
-
   /** GET /documents/{id}/content as a Blob (needs the token, so no <a href>). */
   download: (id) =>
     call(() =>
@@ -400,6 +544,35 @@ export const httpDocumentsApi: DocumentsApi = {
   /** GET /documents/upload-rules — limits for the upload panel. */
   getUploadRules: () =>
     call(() => axiosInstance.get<UploadRules>('/documents/upload-rules')),
+
+  /** GET /chats/{chat_id}/attachments — the chat's files, oldest first. */
+  listChatAttachments: async (chatId) =>
+    (
+      await call(
+        () => axiosInstance.get<{ attachments?: Document[] }>(chatPath(chatId)),
+        { chat: true }
+      )
+    ).attachments ?? [],
+
+  /**
+   * POST /chats/{chat_id}/attachments (multipart: file, plus account_id while
+   * the chat has no messages yet) → 201 Document with scope "chat".
+   */
+  uploadChatAttachment: (chatId, input) => {
+    const form = new FormData();
+    form.append('file', input.file);
+    if (input.accountId) form.append('account_id', input.accountId);
+    return upload(chatPath(chatId), form, input.onProgress, { chat: true });
+  },
+
+  /** DELETE /chats/{chat_id}/attachments/{id} → 204. */
+  removeChatAttachment: async (chatId, id) => {
+    await call(
+      () =>
+        axiosInstance.delete(`${chatPath(chatId)}/${encodeURIComponent(id)}`),
+      { chat: true }
+    );
+  },
 };
 
 // ---- Local-dev mock ------------------------------------------------------
@@ -425,9 +598,11 @@ export const documentsApi: DocumentsApi = appConfigs.USE_MOCK_DOCUMENTS
       uploadOrganization: viaMock('uploadOrganization'),
       update: viaMock('update'),
       remove: viaMock('remove'),
-      setEnabledForMe: viaMock('setEnabledForMe'),
       download: viaMock('download'),
       getUploadRules: viaMock('getUploadRules'),
+      listChatAttachments: viaMock('listChatAttachments'),
+      uploadChatAttachment: viaMock('uploadChatAttachment'),
+      removeChatAttachment: viaMock('removeChatAttachment'),
     }
   : httpDocumentsApi;
 
@@ -492,4 +667,35 @@ export async function openDocument(doc: Pick<Document, 'id' | 'file_name'>) {
     tab?.close();
     throw error;
   }
+}
+
+/** Extension for a downloaded file's type, so a saved citation keeps one. */
+const EXTENSION_FOR_TYPE: Record<string, string> = {
+  'application/pdf': 'pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+    'docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+    'pptx',
+  'text/csv': 'csv',
+  'text/plain': 'txt',
+  'text/markdown': 'md',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+};
+
+/** "FY27 Plan" + "application/pdf" → "FY27 Plan.pdf" (kept if it has one). */
+export function citedFileName(title: string, mimeType: string): string {
+  const ext = EXTENSION_FOR_TYPE[mimeType.split(';')[0].trim().toLowerCase()];
+  return ext && fileExtension(title) !== ext ? `${title}.${ext}` : title;
+}
+
+/**
+ * Downloads a document cited in a chat answer, known only by id and display
+ * title (citations carry no file name). Every type, PDF included, is saved
+ * as "<title>.<ext>"; nothing opens in a new tab.
+ */
+export async function downloadCitedDocument(id: string, title: string) {
+  const blob = await documentsApi.download(id);
+  saveBlob(blob, citedFileName(title, blob.type));
 }

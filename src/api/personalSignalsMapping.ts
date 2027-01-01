@@ -16,11 +16,19 @@ export interface PersonalSignal {
   id: number;
   signal_title: string;
   signal_prompt: string;
+  /** Stable cross-account id — the signal_id to pass for a cell-level
+   * refresh (POST /personal-signals/generate), distinct from `id` above.
+   * Absent on a row returned before this field existed server-side. */
+  signal_group_id?: number;
 }
 
 export interface CreatePersonalSignalPayload {
   signal_title: string;
   signal_prompt: string;
+  /** Scopes the new signal to just this saved view (hidden from "All
+   * accounts" and every other view) instead of defaulting to visible
+   * everywhere. Omit/null when creating from "All accounts" itself. */
+  view_id?: string | null;
 }
 
 export interface UpdatePersonalSignalPayload {
@@ -51,6 +59,10 @@ export function personalSignalsFromRows(
         signal_title: row.signal_title,
         signal_prompt:
           typeof row.signal_prompt === 'string' ? row.signal_prompt : '',
+        signal_group_id:
+          typeof row.signal_group_id === 'number'
+            ? row.signal_group_id
+            : undefined,
       });
     }
   }

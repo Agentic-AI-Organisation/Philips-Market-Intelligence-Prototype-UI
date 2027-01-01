@@ -1,11 +1,11 @@
 import { CalendarDays } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import type { MeetingItem, MeetingsService, MeetingWhen } from '~/api/meetings';
-import { AccountLogo } from '~/components/AccountLogo';
-import { StatusBadge } from '~/components/StatusBadge';
-
 import type { PageRequest } from '~/api/pagination';
+import { AccountLogo } from '~/components/AccountLogo';
+import { CenteredLoading } from '~/components/CenteredLoading';
+import { StatusBadge } from '~/components/StatusBadge';
 import { useServerPagination } from '~/components/pagination/useServerPagination';
 
 import { PagedListView } from './ListStates';
@@ -18,9 +18,15 @@ const HOME_PAGE_SIZE = 20;
 export function MeetingsPanel({
   service,
   when,
+  loadingView = <CenteredLoading label="Loading meetings…" />,
+  onLoadingChange,
 }: {
   service: MeetingsService;
   when: MeetingWhen;
+  /** Shown in place of the list while it loads. */
+  loadingView?: ReactNode;
+  /** Told whenever loading starts or ends (Home veils the whole page). */
+  onLoadingChange?: (loading: boolean) => void;
 }) {
   const fetchPage = useCallback(
     (request: PageRequest) => service.list({ ...request, when }),
@@ -29,8 +35,14 @@ export function MeetingsPanel({
   // Same fixed page size as Insights, capped by the endpoint's max.
   const list = useServerPagination(
     fetchPage,
-    Math.min(HOME_PAGE_SIZE, service.maxLimit)
+    Math.min(HOME_PAGE_SIZE, service.maxLimit),
+    ['meetings', when]
   );
+  useEffect(() => {
+    onLoadingChange?.(list.loading);
+  }, [list.loading, onLoadingChange]);
+  // Gone (e.g. another tab): it no longer loads anything.
+  useEffect(() => () => onLoadingChange?.(false), [onLoadingChange]);
   const [selected, setSelected] = useState<MeetingItem | null>(null);
   const closeDialog = useCallback(() => setSelected(null), []);
 
@@ -40,13 +52,16 @@ export function MeetingsPanel({
         list={list}
         noun="meetings"
         emptyIcon={CalendarDays}
-        emptyTitle={when === 'upcoming' ? 'No upcoming meetings' : 'No past meetings'}
+        emptyTitle={
+          when === 'upcoming' ? 'No upcoming meetings' : 'No past meetings'
+        }
         emptyText={
           when === 'upcoming'
             ? 'Meetings scheduled with your accounts will appear here.'
             : 'Meetings that have already taken place will appear here.'
         }
         getKey={(item) => item.id}
+        loadingView={loadingView}
         renderItem={(item) => <MeetingRow item={item} onOpen={setSelected} />}
       />
       {selected && (
@@ -90,7 +105,9 @@ function MeetingRow({
         </div>
         <p
           className={`truncate text-sm font-semibold ${
-            item.status === 'cancelled' ? 'text-gray-500 line-through' : 'text-gray-900'
+            item.status === 'cancelled'
+              ? 'text-gray-500 line-through'
+              : 'text-gray-900'
           }`}
         >
           {item.title}

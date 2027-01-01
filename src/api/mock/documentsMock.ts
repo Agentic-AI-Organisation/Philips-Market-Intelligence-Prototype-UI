@@ -1,4 +1,4 @@
-import { SCHEDULING_ADMIN_ROLE } from '~/utils/adminRole';
+import { DOCUMENTS_ADMIN_ROLES, hasAnyRole } from '~/utils/adminRole';
 import { appConfigs } from '~/utils/appConfig';
 import { decodeJwtRoles } from '~/utils/jwt';
 import { msalInstance, researchApiRequest } from '~/utils/msalConfig';
@@ -8,7 +8,8 @@ import { createMockDocumentsApi } from './documentsMockStore';
 /**
  * Local-dev documents backend (`USE_MOCK_DOCUMENTS` in the local config),
  * seeded with the UI prototype's sample documents. Uses the signed-in user and
- * the same acc_int.admin check as the UI, so permissions behave as they will
+ * the same acc_int.admin / acc_int.superuser check as the UI, so permissions
+ * behave as they will
  * against research-api. With SSO off, you're "Local User" and an admin.
  */
 export const mockDocumentsApi = createMockDocumentsApi({
@@ -29,7 +30,7 @@ export const mockDocumentsApi = createMockDocumentsApi({
         ...researchApiRequest,
         account,
       });
-      return decodeJwtRoles(accessToken).includes(SCHEDULING_ADMIN_ROLE);
+      return hasAnyRole(decodeJwtRoles(accessToken), DOCUMENTS_ADMIN_ROLES);
     } catch {
       return false;
     }

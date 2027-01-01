@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Sparkles, TriangleAlert } from "lucide-react";
+import { Radio, Sparkles } from "lucide-react";
 import { humanize, type ActiveSignal, type GroupSummaryEntry } from "~/api/client";
 
 function relativeTime(dateStr: string | null): string | null {
@@ -80,7 +80,7 @@ function ActiveSignals({
   return (
     <div className={`flex h-full flex-col rounded-xl border border-gray-200 bg-white p-5 ${className}`}>
       <div className="flex items-center gap-2 text-sm font-semibold text-gray-900">
-        <TriangleAlert size={16} className="text-amber-500" />
+        <Radio size={16} className="text-brand-600" aria-hidden="true" />
         Active signals
       </div>
       {signals.length === 0 ? (

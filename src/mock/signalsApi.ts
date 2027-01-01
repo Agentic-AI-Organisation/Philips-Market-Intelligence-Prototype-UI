@@ -8,18 +8,31 @@
 
 import { findAccount, indexOfAccount, profileFor } from './data/accounts';
 import {
+  nextViewColumnOrder,
+  viewAccountIds,
+  views,
+  visibleAccountIds,
+  type ColumnPref,
+  type SavedView,
+} from './data/accountScope';
+import {
   GENERATION_DELAY_MS,
   ROW_ID_STRIDE,
   allAccountIds,
   catalog,
+  cellRefreshFor,
+  jobStatus,
+  markCellRefresh,
   nextPersonalColumnId,
   nextStandardId,
-  personalColumnForRowId,
+  personalColumnForAnyId,
+  personalColumnForGroupId,
   personalColumns,
   publicCatalogRow,
   signalCell,
   standardPrefs,
   standardSubscriptions,
+  startJob,
   type PersonalColumn,
 } from './data/signals';
 import { buildDeepDiveQuery } from './deepDive';
@@ -28,7 +41,9 @@ import { notFound, reply, route, type MockRequest } from './server';
 import {
   CURRENT_USER,
   accountNotFound,
+  apiError,
   bodyOf,
+  hash,
   nowIso,
   queryAll,
   requireAdmin,
@@ -47,12 +62,13 @@ function normalizeTitle(t: string) {
 // Row builders (GET /personal-signals shape)
 // ---------------------------------------------------------------------------
 
-interface SignalColumnRow {
+export interface SignalColumnRow {
   id: number;
   account_id: string;
   user_id: string | null;
   is_standard: boolean;
   standard_column_id: number | null;
+  signal_group_id: number | null;
   signal_title: string;
   signal_prompt: string;
   signal_output: string | null;
@@ -62,10 +78,21 @@ interface SignalColumnRow {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+  generation_job_id?: string | null;
 }
 
-function personalRow(col: PersonalColumn, accountId: string): SignalColumnRow {
-  const cell = signalCell(accountId, col.signal_title, col.signal_prompt, col.ready_at);
+function personalRow(
+  col: PersonalColumn,
+  accountId: string,
+  columnOrder = col.column_order
+): SignalColumnRow {
+  const cell = signalCell(
+    accountId,
+    col.signal_title,
+    col.signal_prompt,
+    col.ready_at,
+    cellRefreshFor('p', col.id, accountId)
+  );
   // Account documents enabled for smart columns feed every custom column
   // from their next refresh — the cell carries the best-matching sentence.
   if (col.ready_at <= Date.now()) {
@@ -83,10 +110,11 @@ function personalRow(col: PersonalColumn, accountId: string): SignalColumnRow {
     user_id: CURRENT_USER,
     is_standard: false,
     standard_column_id: null,
+    signal_group_id: col.id,
     signal_title: col.signal_title,
     signal_prompt: col.signal_prompt,
     signal_output: cell.output,
-    column_order: col.column_order,
+    column_order: columnOrder,
     is_subscribed: col.subscribed,
     citation_sources: cell.citation_sources ?? {},
     created_by: CURRENT_USER,
@@ -95,42 +123,65 @@ function personalRow(col: PersonalColumn, accountId: string): SignalColumnRow {
   };
 }
 
-function signalColumnRows(accountIds: string[]): SignalColumnRow[] {
-  const visibleStandard = catalog.filter(
-    (c) => c.is_active && standardPrefs.get(c.id)?.is_visible
+function standardRow(
+  c: (typeof catalog)[number],
+  accountId: string,
+  columnOrder: number
+): SignalColumnRow {
+  const cell = signalCell(
+    accountId,
+    c.signal_title,
+    c.signal_prompt,
+    c.ready_at,
+    cellRefreshFor('s', c.id, accountId)
   );
+  // Organization documents marked for smart columns feed standard columns.
+  if (c.ready_at <= Date.now()) {
+    const note = smartColumnNote(
+      accountId,
+      `${c.signal_title} ${c.signal_prompt}`,
+      Date.parse(cell.updated_at),
+      'standard'
+    );
+    if (note) cell.output = cell.output ? `${cell.output} ${note}` : note;
+  }
+  return {
+    id: -c.id,
+    account_id: accountId,
+    user_id: CURRENT_USER,
+    is_standard: true,
+    standard_column_id: c.id,
+    signal_group_id: null,
+    signal_title: c.signal_title,
+    signal_prompt: c.signal_prompt,
+    signal_output: cell.output,
+    column_order: columnOrder,
+    is_subscribed: null,
+    citation_sources: cell.citation_sources ?? {},
+    created_by: null,
+    created_at: cell.updated_at,
+    updated_at: cell.updated_at,
+  };
+}
+
+/** Signal rows for these accounts: "All accounts" columns by default, or a
+ * saved view's own columns. */
+export function signalColumnRows(accountIds: string[], view?: SavedView): SignalColumnRow[] {
+  const standard = catalog
+    .filter((c) => c.is_active)
+    .flatMap((c) => {
+      const pref = view ? view.standardPrefs.get(c.id) : standardPrefs.get(c.id);
+      return pref?.is_visible ? [{ c, order: pref.column_order }] : [];
+    });
+  const personal = personalColumns.flatMap((col) => {
+    if (!view) return col.is_visible ? [{ col, order: col.column_order }] : [];
+    const pref = view.personalPrefs.get(col.id);
+    return pref?.is_visible ? [{ col, order: pref.column_order }] : [];
+  });
   const rows: SignalColumnRow[] = [];
   for (const accountId of accountIds) {
-    for (const c of visibleStandard) {
-      const cell = signalCell(accountId, c.signal_title, c.signal_prompt, c.ready_at);
-      // Organization documents marked for smart columns feed standard columns.
-      if (c.ready_at <= Date.now()) {
-        const note = smartColumnNote(
-          accountId,
-          `${c.signal_title} ${c.signal_prompt}`,
-          Date.parse(cell.updated_at),
-          'standard'
-        );
-        if (note) cell.output = cell.output ? `${cell.output} ${note}` : note;
-      }
-      rows.push({
-        id: -c.id,
-        account_id: accountId,
-        user_id: CURRENT_USER,
-        is_standard: true,
-        standard_column_id: c.id,
-        signal_title: c.signal_title,
-        signal_prompt: c.signal_prompt,
-        signal_output: cell.output,
-        column_order: standardPrefs.get(c.id)?.column_order ?? c.default_column_order,
-        is_subscribed: null,
-        citation_sources: cell.citation_sources ?? {},
-        created_by: null,
-        created_at: cell.updated_at,
-        updated_at: cell.updated_at,
-      });
-    }
-    for (const col of personalColumns) rows.push(personalRow(col, accountId));
+    for (const { c, order } of standard) rows.push(standardRow(c, accountId, order));
+    for (const { col, order } of personal) rows.push(personalRow(col, accountId, order));
   }
   return rows.sort((a, b) =>
     a.account_id === b.account_id
@@ -143,7 +194,7 @@ function signalColumnRows(accountIds: string[]): SignalColumnRow[] {
 
 function requestedAccounts(req: MockRequest): string[] {
   const ids = queryAll(req, 'account_id');
-  if (ids.length === 0) return allAccountIds();
+  if (ids.length === 0) return visibleAccountIds();
   return [...new Set(ids)].filter((id) => findAccount(id));
 }
 
@@ -154,6 +205,12 @@ function nextColumnOrder(): number {
     ...personalColumns.map((c) => c.column_order),
   ];
   return (orders.length ? Math.max(...orders) : 0) + 1;
+}
+
+/** A generation job for a new/changed column over these accounts. */
+function columnJob(accountCount: number): { jobId: string; readyAt: number } {
+  const readyAt = Date.now() + GENERATION_DELAY_MS;
+  return { jobId: startJob(uuid(), accountCount, readyAt), readyAt };
 }
 
 // ---------------------------------------------------------------------------
@@ -178,12 +235,13 @@ route('research', 'GET', '/account-signals', (req) =>
 );
 
 function findPersonal(id: string): PersonalColumn {
-  const col = personalColumnForRowId(Number(id));
+  const col = personalColumnForAnyId(Number(id));
   if (!col) throw notFound(`Signal column ${id} not found`);
   return col;
 }
 
 function accountForRowId(id: number): string {
+  if (id < ROW_ID_STRIDE) return visibleAccountIds()[0] ?? allAccountIds()[0];
   const index = (id % ROW_ID_STRIDE) - 1;
   return allAccountIds()[index] ?? allAccountIds()[0];
 }
@@ -192,12 +250,19 @@ route('research', 'POST', '/personal-signals', (req) => {
   const body = bodyOf(req);
   const title = trimmedString(body.signal_title);
   const prompt = trimmedString(body.signal_prompt);
+  const viewId = trimmedString(body.view_id) || null;
   if (!title) return unprocessable('signal_title must not be empty', ['body', 'signal_title']);
   if (title.length > TITLE_MAX) return unprocessable(`signal_title must be at most ${TITLE_MAX} characters`, ['body', 'signal_title']);
   if (!prompt) return unprocessable('signal_prompt must not be empty', ['body', 'signal_prompt']);
   if (personalColumns.some((c) => normalizeTitle(c.signal_title) === normalizeTitle(title))) {
-    return reply(409, { detail: `You already have a signal titled "${title}".` });
+    return apiError(409, 4056, `You already have a signal titled "${title}".`);
   }
+  if (personalColumns.some((c) => c.signal_prompt.trim() === prompt)) {
+    return apiError(409, 4057, 'You already have a signal with this prompt.');
+  }
+  const view = viewId ? findView(viewId) : undefined;
+  const scope = view ? viewAccountIds(view) : visibleAccountIds();
+  const { jobId, readyAt } = columnJob(scope.length);
   const now = nowIso();
   const col: PersonalColumn = {
     id: nextPersonalColumnId(),
@@ -206,13 +271,21 @@ route('research', 'POST', '/personal-signals', (req) => {
     column_order: nextColumnOrder(),
     created_at: now,
     updated_at: now,
-    ready_at: Date.now() + GENERATION_DELAY_MS,
+    ready_at: readyAt,
     subscribed: false,
+    // Created inside a saved view: that view only, not "All accounts".
+    is_visible: !view,
   };
   personalColumns.push(col);
+  if (view) {
+    view.personalPrefs.set(col.id, { column_order: nextViewColumnOrder(view), is_visible: true });
+  }
   return reply(
     201,
-    allAccountIds().map((accountId) => personalRow(col, accountId))
+    allAccountIds().map((accountId) => ({
+      ...personalRow(col, accountId),
+      generation_job_id: jobId,
+    }))
   );
 });
 
@@ -221,12 +294,13 @@ route('research', 'PATCH', '/personal-signals/:id', (req) => {
   const body = bodyOf(req);
   const title = trimmedString(body.signal_title);
   const prompt = trimmedString(body.signal_prompt);
+  let jobId: string | null = null;
   if (title !== undefined) {
     if (!title) return unprocessable('signal_title must not be empty', ['body', 'signal_title']);
     const clash = personalColumns.some(
       (c) => c !== col && normalizeTitle(c.signal_title) === normalizeTitle(title)
     );
-    if (clash) return reply(409, { detail: `You already have a signal titled "${title}".` });
+    if (clash) return apiError(409, 4056, `You already have a signal titled "${title}".`);
     col.signal_title = title;
   }
   if (prompt !== undefined) {
@@ -234,30 +308,40 @@ route('research', 'PATCH', '/personal-signals/:id', (req) => {
     if (prompt !== col.signal_prompt) {
       col.signal_prompt = prompt;
       // A changed prompt clears its output until the next generation run.
-      col.ready_at = Date.now() + GENERATION_DELAY_MS;
+      const job = columnJob(visibleAccountIds().length);
+      col.ready_at = job.readyAt;
+      jobId = job.jobId;
     }
   }
   col.updated_at = nowIso();
-  return personalRow(col, accountForRowId(Number(req.params.id)));
+  return {
+    ...personalRow(col, accountForRowId(Number(req.params.id))),
+    generation_job_id: jobId,
+  };
 });
 
 route('research', 'DELETE', '/personal-signals/:id', (req) => {
   const col = findPersonal(req.params.id);
   personalColumns.splice(personalColumns.indexOf(col), 1);
+  for (const view of views.values()) view.personalPrefs.delete(col.id);
   return reply(204, null);
 });
 
 route('research', 'PUT', '/personal-signals/:id/preference', (req) => {
   const col = findPersonal(req.params.id);
-  const order = bodyOf(req).column_order;
-  if (typeof order === 'number' && Number.isFinite(order)) col.column_order = order;
-  const updated_at = nowIso();
+  const body = bodyOf(req);
+  if (typeof body.column_order === 'number' && Number.isFinite(body.column_order)) {
+    col.column_order = body.column_order;
+  }
+  if (typeof body.is_visible === 'boolean') col.is_visible = body.is_visible;
   return {
     id: Number(req.params.id),
+    signal_group_id: col.id,
     account_id: accountForRowId(Number(req.params.id)),
     user_id: CURRENT_USER,
     column_order: col.column_order,
-    updated_at,
+    is_visible: col.is_visible,
+    updated_at: nowIso(),
   };
 });
 
@@ -276,16 +360,20 @@ function prefResponse(standardColumnId: number) {
   };
 }
 
-route('research', 'GET', '/standard-signals/available', () =>
-  catalog
-    .filter((c) => c.is_active && !standardPrefs.get(c.id)?.is_visible)
+function availableStandard(isShown: (id: number) => boolean) {
+  return catalog
+    .filter((c) => c.is_active && !isShown(c.id))
     .sort((a, b) => a.default_column_order - b.default_column_order)
     .map((c) => ({
       standard_column_id: c.id,
       signal_title: c.signal_title,
       signal_prompt: c.signal_prompt,
       column_order: c.default_column_order,
-    }))
+    }));
+}
+
+route('research', 'GET', '/standard-signals/available', () =>
+  availableStandard((id) => Boolean(standardPrefs.get(id)?.is_visible))
 );
 
 route('research', 'POST', '/standard-signals/:id/subscribe', (req) => {
@@ -319,6 +407,200 @@ route('research', 'PUT', '/standard-signals/:id/preference', (req) => {
   if (typeof body.is_visible === 'boolean') pref.is_visible = body.is_visible;
   pref.updated_at = nowIso();
   return prefResponse(id);
+});
+
+// GET /signal-config — "All accounts" columns in one round trip.
+route('research', 'GET', '/signal-config', () => {
+  const titleOf = new Map(catalog.map((c) => [c.id, c.signal_title]));
+  return {
+    standard: {
+      visible: [...standardPrefs.entries()]
+        .filter(([id]) => catalog.some((c) => c.id === id && c.is_active))
+        .map(([id, pref]) => ({
+          standard_column_id: id,
+          column_order: pref.column_order,
+          is_visible: pref.is_visible,
+          signal_title: titleOf.get(id) ?? '',
+        })),
+      available: availableStandard((id) => Boolean(standardPrefs.get(id)?.is_visible)),
+    },
+    personal: {
+      visible: personalColumns.map((c) => ({
+        signal_group_id: c.id,
+        column_order: c.column_order,
+        is_visible: c.is_visible,
+        signal_title: c.signal_title,
+      })),
+      available: personalColumns
+        .filter((c) => !c.is_visible)
+        .map((c) => ({
+          signal_group_id: c.id,
+          signal_title: c.signal_title,
+          signal_prompt: c.signal_prompt,
+        })),
+    },
+  };
+});
+
+// ---------------------------------------------------------------------------
+// A saved view's own columns (/account-views/{view_id}/...)
+// ---------------------------------------------------------------------------
+
+function findView(viewId: string): SavedView {
+  const view = views.get(viewId);
+  if (!view) throw apiError(404, 4066, `Account view ${viewId} not found`);
+  return view;
+}
+
+function viewStandardOptions(view: SavedView) {
+  const titleOf = new Map(catalog.map((c) => [c.id, c.signal_title]));
+  return {
+    visible: [...view.standardPrefs.entries()]
+      .filter(([id]) => catalog.some((c) => c.id === id && c.is_active))
+      .map(([id, pref]) => ({
+        view_id: view.view_id,
+        standard_column_id: id,
+        column_order: pref.column_order,
+        is_visible: pref.is_visible,
+        signal_title: titleOf.get(id) ?? '',
+      })),
+    available: availableStandard((id) => Boolean(view.standardPrefs.get(id)?.is_visible)),
+  };
+}
+
+function viewPersonalOptions(view: SavedView) {
+  return {
+    visible: personalColumns
+      .filter((c) => view.personalPrefs.has(c.id))
+      .map((c) => {
+        const pref = view.personalPrefs.get(c.id)!;
+        return {
+          view_id: view.view_id,
+          signal_group_id: c.id,
+          column_order: pref.column_order,
+          is_visible: pref.is_visible,
+          signal_title: c.signal_title,
+        };
+      }),
+    available: personalColumns
+      .filter((c) => !view.personalPrefs.get(c.id)?.is_visible)
+      .map((c) => ({
+        signal_group_id: c.id,
+        signal_title: c.signal_title,
+        signal_prompt: c.signal_prompt,
+      })),
+  };
+}
+
+function applyPref(pref: ColumnPref, body: Record<string, unknown>) {
+  if (typeof body.column_order === 'number' && Number.isFinite(body.column_order)) {
+    pref.column_order = body.column_order;
+  }
+  if (typeof body.is_visible === 'boolean') pref.is_visible = body.is_visible;
+}
+
+route('research', 'GET', '/account-views/:viewId/signals', (req) => {
+  const view = findView(req.params.viewId);
+  const ids = queryAll(req, 'account_id');
+  return signalColumnRows(
+    ids.length ? [...new Set(ids)].filter((id) => findAccount(id)) : viewAccountIds(view),
+    view
+  );
+});
+
+route('research', 'GET', '/account-views/:viewId/standard-signals', (req) =>
+  viewStandardOptions(findView(req.params.viewId))
+);
+
+route('research', 'POST', '/account-views/:viewId/standard-signals/:id/subscribe', (req) => {
+  const view = findView(req.params.viewId);
+  const id = Number(req.params.id);
+  if (!catalog.some((c) => c.id === id && c.is_active)) {
+    return notFound(`Standard signal ${req.params.id} not found`);
+  }
+  const pref = view.standardPrefs.get(id);
+  if (pref) pref.is_visible = true;
+  else view.standardPrefs.set(id, { column_order: nextViewColumnOrder(view), is_visible: true });
+  const p = view.standardPrefs.get(id)!;
+  return reply(201, { view_id: view.view_id, standard_column_id: id, ...p });
+});
+
+route('research', 'PUT', '/account-views/:viewId/standard-signals/:id/preference', (req) => {
+  const view = findView(req.params.viewId);
+  const id = Number(req.params.id);
+  const pref = view.standardPrefs.get(id);
+  if (!pref) return notFound(`Standard signal ${req.params.id} is not in this view — add it first.`);
+  applyPref(pref, bodyOf(req));
+  return { view_id: view.view_id, standard_column_id: id, ...pref };
+});
+
+route('research', 'GET', '/account-views/:viewId/personal-signals/options', (req) =>
+  viewPersonalOptions(findView(req.params.viewId))
+);
+
+route('research', 'POST', '/account-views/:viewId/personal-signals/:groupId/add', (req) => {
+  const view = findView(req.params.viewId);
+  const col = personalColumnForGroupId(Number(req.params.groupId));
+  if (!col) return notFound(`Signal group ${req.params.groupId} not found`);
+  const pref = view.personalPrefs.get(col.id);
+  if (pref) pref.is_visible = true;
+  else view.personalPrefs.set(col.id, { column_order: nextViewColumnOrder(view), is_visible: true });
+  // The column's data already exists for every account — nothing to backfill.
+  return reply(201, {
+    view_id: view.view_id,
+    signal_group_id: col.id,
+    ...view.personalPrefs.get(col.id)!,
+    job_ids: [],
+  });
+});
+
+route('research', 'PUT', '/account-views/:viewId/personal-signals/:groupId/preference', (req) => {
+  const view = findView(req.params.viewId);
+  const groupId = Number(req.params.groupId);
+  const pref = view.personalPrefs.get(groupId);
+  if (!pref) return notFound(`Signal group ${req.params.groupId} is not in this view — add it first.`);
+  applyPref(pref, bodyOf(req));
+  return { view_id: view.view_id, signal_group_id: groupId, ...pref };
+});
+
+route('research', 'GET', '/account-views/:viewId/signal-config', (req) => {
+  const view = findView(req.params.viewId);
+  return { standard: viewStandardOptions(view), personal: viewPersonalOptions(view) };
+});
+
+// ---------------------------------------------------------------------------
+// On-demand refresh + generation progress
+// ---------------------------------------------------------------------------
+
+function refreshCells(kind: 's' | 'p', req: MockRequest) {
+  const body = bodyOf(req);
+  const accountIds = Array.isArray(body.account_ids)
+    ? [...new Set(body.account_ids.filter((v): v is string => typeof v === 'string'))]
+    : [];
+  if (accountIds.length === 0) return unprocessable('account_ids must not be empty', ['body', 'account_ids']);
+  if (accountIds.length > 100) return unprocessable('At most 100 account_ids per request', ['body', 'account_ids']);
+  const signalId = typeof body.signal_id === 'number' ? body.signal_id : null;
+  const columnIds =
+    kind === 's'
+      ? catalog.filter((c) => c.is_active && (signalId === null || c.id === signalId)).map((c) => c.id)
+      : personalColumns.filter((c) => signalId === null || c.id === signalId).map((c) => c.id);
+  if (signalId !== null && columnIds.length === 0) return notFound(`Signal ${signalId} not found`);
+  // One job per account, landing 1.5–7.5 s apart so progress is visible.
+  const start = Date.now();
+  const job_ids = accountIds.map((accountId) => {
+    const at = start + 1500 + (hash(`${accountId}:${start}`) % 6000);
+    for (const id of columnIds) markCellRefresh(kind, id, accountId, at);
+    return startJob(uuid(), 1, at);
+  });
+  return { job_ids };
+}
+
+route('research', 'POST', '/standard-signals/generate', (req) => refreshCells('s', req));
+route('research', 'POST', '/personal-signals/generate', (req) => refreshCells('p', req));
+
+route('research', 'GET', '/signal-generation/:jobId/status', (req) => {
+  const status = jobStatus(req.params.jobId);
+  return status ?? apiError(404, 4063, `No generation runs found for job ${req.params.jobId}`);
 });
 
 // ---------------------------------------------------------------------------
@@ -356,15 +638,18 @@ route('research', 'POST', '/standard-signals', (req) => {
     is_active: true,
     created_at: now,
     updated_at: now,
-    ready_at: Date.now() + GENERATION_DELAY_MS,
+    ready_at: 0,
   };
+  const job = columnJob(visibleAccountIds().length);
+  row.ready_at = job.readyAt;
   catalog.push(row);
-  return reply(201, publicCatalogRow(row));
+  return reply(201, { ...publicCatalogRow(row), generation_job_id: job.jobId });
 });
 
 route('research', 'PATCH', '/standard-signals/:id', (req) => {
   requireAdmin();
   const row = findCatalog(req.params.id);
+  let jobId: string | null = null;
   const body = bodyOf(req);
   const title = trimmedString(body.signal_title);
   const prompt = trimmedString(body.signal_prompt);
@@ -380,7 +665,9 @@ route('research', 'PATCH', '/standard-signals/:id', (req) => {
     if (!prompt) return unprocessable('signal_prompt must not be empty', ['body', 'signal_prompt']);
     if (prompt !== row.signal_prompt) {
       row.signal_prompt = prompt;
-      row.ready_at = Date.now() + GENERATION_DELAY_MS;
+      const job = columnJob(visibleAccountIds().length);
+      row.ready_at = job.readyAt;
+      jobId = job.jobId;
     }
   }
   if (typeof body.default_column_order === 'number') {
@@ -396,7 +683,7 @@ route('research', 'PATCH', '/standard-signals/:id', (req) => {
     if (row.is_active) row.ready_at = Date.now() + GENERATION_DELAY_MS;
   }
   row.updated_at = nowIso();
-  return publicCatalogRow(row);
+  return { ...publicCatalogRow(row), generation_job_id: jobId };
 });
 
 // Soft delete — hidden everywhere else, kept in the catalog for restore.
@@ -497,7 +784,11 @@ route('research', 'POST', '/signals/deep-dive-query', (req) => {
   if (!accountId) return unprocessable('Field required', ['body', 'account_id']);
   if (typeof signalId !== 'number') return unprocessable('Field required', ['body', 'signal_id']);
   if (!findAccount(accountId)) return accountNotFound(accountId);
-  const row = signalColumnRows([accountId]).find((r) => r.id === signalId);
+  // The column may only be shown in a saved view, not "All accounts".
+  const row = [
+    ...signalColumnRows([accountId]),
+    ...[...views.values()].flatMap((v) => signalColumnRows([accountId], v)),
+  ].find((r) => r.id === signalId);
   if (!row || !row.signal_output) return notFound('Signal not found for this account');
   return {
     query: buildDeepDiveQuery({

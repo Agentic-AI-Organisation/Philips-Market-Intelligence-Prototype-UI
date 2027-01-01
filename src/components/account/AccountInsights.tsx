@@ -1,9 +1,10 @@
 import { ArrowUpDown } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { homeServices } from '~/api/homeServices';
-import type { InsightSort, InsightsService } from '~/api/insights';
+import type { InsightItem, InsightSort, InsightsService } from '~/api/insights';
 import { CenteredLoading } from '~/components/CenteredLoading';
+import { InsightDetailDialog } from '~/components/home/InsightDetailDialog';
 import { InsightsPanel } from '~/components/home/InsightsPanel';
 import { insightSignalOptions } from '~/components/home/insightFilter';
 import { useAllInsights } from '~/components/home/useAllInsights';
@@ -14,6 +15,7 @@ import {
 import { useDebouncedValue } from '~/components/listControls/useDebouncedValue';
 
 import { AccountSection } from './AccountSection';
+import { useLinkedInsight, type LinkedInsight } from './useLinkedInsight';
 
 const SORT_LABEL: Record<InsightSort, string> = {
   desc: 'Newest',
@@ -28,13 +30,25 @@ const ANY_SIGNAL = '';
  * filter — the user's whole feed is loaded once (useAllInsights) and this
  * account's rows are searched, filtered, sorted and paged in the browser by
  * the same InsightsPanel.
+ *
+ * The open insight lives in the page URL (?insight=), so a refresh, a
+ * shared link or a notification email's link reopens it: `linkedInsightId`
+ * is that param, a row click calls `onLinkedInsightOpen` and closing calls
+ * `onLinkedInsightClose`. Without `onLinkedInsightOpen`, rows open in the
+ * panel's own dialog, as on Home.
  */
 export function AccountInsights({
   accountId,
   service = homeServices.insights,
+  linkedInsightId,
+  onLinkedInsightOpen,
+  onLinkedInsightClose,
 }: {
   accountId: string;
   service?: InsightsService;
+  linkedInsightId?: string | null;
+  onLinkedInsightOpen?: (insightId: number) => void;
+  onLinkedInsightClose?: () => void;
 }) {
   const [sort, setSort] = useState<InsightSort>('desc');
   const [query, setQuery] = useState('');
@@ -60,6 +74,16 @@ export function AccountInsights({
   }, [allInsights.items, accountId]);
 
   const filtered = Boolean(debouncedQuery || signalTitle);
+  const [clicked, setClicked] = useState<InsightItem | null>(null);
+  const linked = useLinkedInsight(service, linkedInsightId, accountId, clicked);
+  const closeLinked = onLinkedInsightClose ?? (() => {});
+  const openRow = useCallback(
+    (item: InsightItem) => {
+      setClicked(item);
+      onLinkedInsightOpen?.(item.id);
+    },
+    [onLinkedInsightOpen]
+  );
 
   return (
     <AccountSection
@@ -94,6 +118,11 @@ export function AccountInsights({
         </>
       }
     >
+      <LinkedInsightNotice
+        state={linked.state}
+        onRetry={linked.retry}
+        onDismiss={closeLinked}
+      />
       <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
         <InsightsPanel
           service={service}
@@ -101,6 +130,7 @@ export function AccountInsights({
           accountId={accountId}
           loadAll={load}
           showAccount={false}
+          onOpen={onLinkedInsightOpen ? openRow : undefined}
           query={debouncedQuery}
           signalTitle={signalTitle}
           loadingView={<CenteredLoading label="Loading insights…" />}
@@ -114,6 +144,56 @@ export function AccountInsights({
           }
         />
       </div>
+      {linked.state.status === 'ready' && (
+        <InsightDetailDialog
+          insight={linked.state.insight}
+          service={service}
+          onClose={closeLinked}
+          showAccount={false}
+        />
+      )}
     </AccountSection>
+  );
+}
+
+/** Status of the linked insight while it isn't open: loading or failed. */
+function LinkedInsightNotice({
+  state,
+  onRetry,
+  onDismiss,
+}: {
+  state: LinkedInsight;
+  onRetry: () => void;
+  onDismiss: () => void;
+}) {
+  if (state.status === 'loading') {
+    return (
+      <p role="status" className="mb-3 text-sm text-gray-500">
+        Opening insight…
+      </p>
+    );
+  }
+  if (state.status !== 'unavailable' && state.status !== 'error') return null;
+  const linkButton =
+    'rounded-md font-medium underline outline-hidden hover:text-red-900 focus-visible:ring-2 focus-visible:ring-brand-500';
+  return (
+    <div
+      role="alert"
+      className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+    >
+      <span className="min-w-0 flex-1">
+        {state.status === 'unavailable'
+          ? "This insight isn't available. It may have been removed, or you may not have access to it. This account's other insights are below."
+          : `Couldn't open this insight. ${state.message}`}
+      </span>
+      {state.status === 'error' && (
+        <button type="button" onClick={onRetry} className={linkButton}>
+          Try again
+        </button>
+      )}
+      <button type="button" onClick={onDismiss} className={linkButton}>
+        Dismiss
+      </button>
+    </div>
   );
 }

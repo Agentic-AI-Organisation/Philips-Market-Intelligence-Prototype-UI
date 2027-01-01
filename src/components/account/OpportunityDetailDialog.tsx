@@ -1,13 +1,15 @@
+import { useQuery } from '@tanstack/react-query';
 import { Loader2, PackageOpen } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 
-import { ApiError } from '~/api/client';
+import { ApiError, isAccountNotFound } from '~/api/client';
 import type {
   OpportunitiesService,
   Opportunity,
   OpportunityLineItem,
 } from '~/api/opportunities';
 import { DialogError, HomeDialog } from '~/components/home/HomeDialog';
+import { useAppQueryClient } from '~/utils/useCachedQuery';
 
 import { useAccountNotFoundReporter } from './accountAccess';
 import { lineItemTotals } from './opportunitiesSelect';
@@ -40,37 +42,38 @@ export function OpportunityDetailDialog({
   service: OpportunitiesService;
   onClose: () => void;
 }) {
-  const [state, setState] = useState<LineItemsState>({ status: 'loading' });
   const reportAccountNotFound = useAccountNotFoundReporter();
   const reportRef = useRef(reportAccountNotFound);
   reportRef.current = reportAccountNotFound;
 
+  // Cached per opportunity: reopening it shows the line items at once.
+  const client = useAppQueryClient();
+  const query = useQuery(
+    {
+      queryKey: ['opportunityLineItems', accountId, o.opportunity_id],
+      queryFn: () => service.lineItems(accountId, o.opportunity_id),
+    },
+    client
+  );
+  // The account itself is gone: the Account page says so instead.
   useEffect(() => {
-    let cancelled = false;
-    setState({ status: 'loading' });
-    service
-      .lineItems(accountId, o.opportunity_id)
-      .then((items) => {
-        if (!cancelled) setState({ status: 'ready', items });
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        // The account itself is gone: the Account page says so instead.
-        if (reportRef.current(err)) return;
-        setState({
-          status: 'error',
-          message:
-            err instanceof ApiError && err.status === 404
-              ? 'This opportunity is no longer available.'
-              : `Couldn't load line items. ${
-                  err instanceof Error ? err.message : ''
-                }`.trim(),
-        });
-      });
-    return () => {
-      cancelled = true;
+    if (query.error) reportRef.current(query.error);
+  }, [query.error]);
+
+  let state: LineItemsState;
+  if (query.data) state = { status: 'ready', items: query.data };
+  else if (query.error && !isAccountNotFound(query.error)) {
+    const err = query.error;
+    state = {
+      status: 'error',
+      message:
+        err instanceof ApiError && err.status === 404
+          ? 'This opportunity is no longer available.'
+          : `Couldn't load line items. ${
+              err instanceof Error ? err.message : ''
+            }`.trim(),
     };
-  }, [service, accountId, o.opportunity_id]);
+  } else state = { status: 'loading' };
 
   const titleId = `opportunity-${o.opportunity_id}-title`;
   // Mixed currencies are never added together: one figure per currency.

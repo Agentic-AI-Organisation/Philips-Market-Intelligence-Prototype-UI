@@ -1,12 +1,14 @@
-import { Bookmark, Bot, Loader2 } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { Bookmark, Bot, CircleStop, Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
+import type { ChatSource } from '~/api/client';
 import type { ChatMessage } from '~/context/chatStore';
 
 import { ChatMarkdown } from '../ChatMarkdown';
 import { UserAvatar } from '../UserAvatar';
+import { SentAttachments } from './ChatAttachments';
 import { CopyResponseButton } from './CopyResponseButton';
-import { SourcesBox } from './SourcesBox';
+import { SourcesSheet, ViewSourcesButton } from './SourcesPanel';
 
 interface MessageThreadProps {
   messages: ChatMessage[];
@@ -19,7 +21,8 @@ interface MessageThreadProps {
 /**
  * Enterprise AI Healthcare Assistant Workspace message thread.
  * User messages in brand color bubbles with prompt save option;
- * assistant responses in crisp white cards with Iris avatar and expandable sources.
+ * assistant responses in crisp white cards with Iris avatar; under each,
+ * Copy and a Sources button, which opens the answer's sources in a side panel.
  */
 export function MessageThread({
   messages,
@@ -28,6 +31,9 @@ export function MessageThread({
   onSaveMessage,
 }: MessageThreadProps) {
   const endRef = useRef<HTMLDivElement>(null);
+  // Sources shown in the side panel; null = closed.
+  const [panelSources, setPanelSources] = useState<ChatSource[] | null>(null);
+  const closePanel = useCallback(() => setPanelSources(null), []);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -37,19 +43,42 @@ export function MessageThread({
     <div className="flex-1 min-h-0 overflow-y-auto px-6 py-6 bg-slate-50/60">
       <div className="mx-auto max-w-3xl space-y-5">
         {messages.map((message) =>
-          message.isUser ? (
-            <div key={message.id} className="group/msg flex justify-end">
-              <button
-                type="button"
-                onClick={() => onSaveMessage(message.text)}
-                title="Save question as prompt"
-                aria-label="Save question as prompt"
-                className="mr-1.5 self-center rounded-lg p-1.5 text-slate-300 opacity-0 transition-all hover:bg-white hover:text-brand-600 hover:shadow-xs group-hover/msg:opacity-100 focus-visible:opacity-100"
-              >
-                <Bookmark size={14} />
-              </button>
-              <div className="max-w-[80%] rounded-2xl rounded-br-sm bg-brand-600 px-4 py-3 text-sm leading-relaxed text-white shadow-xs shadow-brand-500/20">
-                <p className="whitespace-pre-wrap">{message.text}</p>
+          !message.isUser && message.stopped ? (
+            // A stopped answer: a muted marker, not an error, with no Copy
+            // or Sources.
+            <div
+              key={message.id}
+              className="flex justify-start pl-11"
+              data-testid="stopped-answer"
+            >
+              <p className="inline-flex items-center gap-1.5 text-xs italic text-slate-500">
+                <CircleStop className="h-3.5 w-3.5" aria-hidden="true" />
+                {message.text}
+              </p>
+            </div>
+          ) : message.isUser ? (
+            <div key={message.id} className="flex justify-end">
+              {/* Question and its actions share one column, so Save and
+                  Copy line up under the bubble's right edge. */}
+              <div className="flex min-w-0 max-w-[80%] flex-col items-end gap-1">
+                <div className="max-w-full rounded-2xl rounded-br-sm bg-brand-600 px-4 py-3 text-sm leading-relaxed text-white shadow-xs shadow-brand-500/20">
+                  <p className="whitespace-pre-wrap break-words">
+                    {message.text}
+                  </p>
+                  <SentAttachments attachments={message.attachments} />
+                </div>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onSaveMessage(message.text)}
+                    title="Save question as prompt"
+                    aria-label="Save question as prompt"
+                    className="inline-flex items-center rounded-lg px-1.5 py-1 text-xs text-slate-400 transition-colors hover:bg-white hover:text-brand-600 hover:shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500"
+                  >
+                    <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <CopyResponseButton text={message.text} kind="question" />
+                </div>
               </div>
               <UserAvatar className="ml-3" />
             </div>
@@ -58,8 +87,8 @@ export function MessageThread({
               <div className="mr-3 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand-50 border border-brand-100 text-brand-600 shadow-xs">
                 <Bot className="h-4 w-4" />
               </div>
-              {/* Answer and its Sources share one column, so the Sources box
-                  is never wider than the response and both edges line up. */}
+              {/* Answer and its actions share one column, so the actions line
+                  up with the response's left edge. */}
               <div className="flex min-w-0 max-w-[85%] flex-col gap-1">
                 <div
                   className={`min-w-0 px-4 py-3 text-sm leading-relaxed ${
@@ -73,13 +102,19 @@ export function MessageThread({
                     sources={message.sources}
                   />
                 </div>
-                {message.sources && message.sources.length > 0 && (
-                  <SourcesBox sources={message.sources} />
-                )}
-                {/* Copy sits last, under Sources, so it ends the reply. */}
+                {/* Actions end the reply: Copy, then Sources (book icon). */}
                 {!message.error && message.text.trim() && (
-                  <div className="flex">
-                    <CopyResponseButton text={message.text} />
+                  <div className="flex items-center gap-0.5">
+                    <CopyResponseButton
+                      text={message.text}
+                      sources={message.sources}
+                    />
+                    {message.sources && message.sources.length > 0 && (
+                      <ViewSourcesButton
+                        count={message.sources.length}
+                        onClick={() => setPanelSources(message.sources ?? null)}
+                      />
+                    )}
                   </div>
                 )}
               </div>
@@ -111,6 +146,7 @@ export function MessageThread({
 
         <div ref={endRef} />
       </div>
+      <SourcesSheet sources={panelSources} onClose={closePanel} />
     </div>
   );
 }

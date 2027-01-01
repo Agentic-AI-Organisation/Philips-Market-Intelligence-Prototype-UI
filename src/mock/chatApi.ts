@@ -13,16 +13,30 @@ import type { ChatSession } from '~/api/chat';
 
 import { answerFor, titleFor } from './data/chatAnswers';
 import { documentAnswer } from './docAnswers';
+import { setChatLookup } from './documentsApi';
 import { combineAnswers, isNotesListQuestion, noteAnswer } from './noteAnswers';
 import { reply, route } from './server';
-import { bodyOf, queryOne, sleep, uuid } from './util';
+import { bodyOf, queryOne, uuid } from './util';
 
 interface StoredMessage {
   role: 'user' | 'assistant';
   content: string;
-  metadata: { sources?: ChatSource[] } | null;
+  metadata: { sources?: ChatSource[]; stopped?: boolean } | null;
   created_at: string;
+  /** How an answer ended (assistant rows only). */
+  status?: 'completed' | 'stopped';
+  error_code?: string | null;
 }
+
+/** Questions being answered, by X-Correlation-ID (POST /query/{id}/stop). */
+interface Run {
+  /** The chat it is answering in (or the new chat's requested id). */
+  chatKey: string | undefined;
+  stop: () => void;
+}
+const running = new Map<string, Run>();
+
+const STOPPED_ANSWER_TEXT = 'You stopped this answer.';
 
 interface StoredChat {
   chat_id: string;
@@ -38,6 +52,9 @@ interface StoredChat {
 
 const chats = new Map<string, StoredChat>();
 
+// research-api's chat attachment routes check the chat's owner/account.
+setChatLookup((chatId) => chats.get(chatId));
+
 function materializeTitle(chat: StoredChat) {
   if (chat.pending_title && Date.now() >= chat.pending_title.at) {
     if (chat.title === null) chat.title = chat.pending_title.value;
@@ -47,13 +64,12 @@ function materializeTitle(chat: StoredChat) {
 
 /**
  * The source's type, as chatquery-api sends it: "notes" for the user's
- * notes, "external" for web research. Uploaded documents stay untyped, so
- * the UI lists them under "Other sources" with their detail line.
+ * notes, "documents" for uploaded documents and chat attachments (already
+ * set by docAnswers.ts), "external" for web research.
  */
 function typed(source: ChatSource): ChatSource {
   if (source.source_type) return source;
   if (source.note_id) return { ...source, source_type: 'notes' };
-  if (source.research_group === 'Documents') return source;
   return { ...source, source_type: 'external' };
 }
 
@@ -82,13 +98,25 @@ export function toParagraphTokens(answer: string): string {
     .join('\n\n');
 }
 
-function appendExchange(chat: StoredChat, question: string, at: number) {
+function appendExchange(
+  chat: StoredChat,
+  question: string,
+  at: number,
+  documentIds: string[] = []
+) {
   // The user's own notes for this account are searched on every turn, and
-  // the account's documents too.
-  const notesPart = noteAnswer(chat.account_id, question);
+  // the documents too (account, organization and this chat's attachments;
+  // the message's own attachments first).
+  const attached = documentIds.length > 0;
+  const notesPart = attached ? null : noteAnswer(chat.account_id, question);
   const docsPart = isNotesListQuestion(question)
     ? null
-    : documentAnswer(chat.account_id, question);
+    : documentAnswer({
+        accountId: chat.account_id,
+        query: question,
+        chatId: chat.chat_id,
+        documentIds,
+      });
   const raw =
     notesPart && docsPart
       ? combineAnswers(notesPart, docsPart)
@@ -107,6 +135,8 @@ function appendExchange(chat: StoredChat, question: string, at: number) {
       content: answer,
       metadata: sources.length ? { sources } : null,
       created_at: new Date(at + 1000).toISOString(),
+      status: 'completed',
+      error_code: null,
     }
   );
   chat.last_message_at = new Date(at + 1000).toISOString();
@@ -200,20 +230,53 @@ route(
     if (!str(body.user_id)) return missing('user_id', 'body');
     if (!str(body.session_id)) return missing('session_id', 'body');
 
-    // ~1.5–2.5 s total "thinking" time (route delay + jitter).
-    await sleep(Math.floor(Math.random() * 1000));
-    if (req.signal?.aborted) {
-      const error = new Error('canceled');
-      error.name = 'CanceledError';
-      throw error;
+    // A question already running under this X-Correlation-ID, or in this
+    // chat, is refused with 409 and nothing is saved — like chatquery-api.
+    const requestId = req.headers['x-correlation-id'] || uuid();
+    if (running.has(requestId)) {
+      return reply(409, {
+        detail: 'A question with this X-Correlation-ID is already running - send a new id.',
+      });
     }
-
     const requested = str(body.chat_id);
     let chat = requested ? chats.get(requested) : latestChat(accountId);
     if (chat && (!chat.active || chat.account_id !== accountId)) {
       // A foreign or deleted chat_id never leaks — start a fresh chat instead.
       chat = undefined;
     }
+    const chatKey = chat?.chat_id ?? requested;
+    if (chatKey && [...running.values()].some((r) => r.chatKey === chatKey)) {
+      return reply(409, {
+        detail:
+          'A question is already being answered in this chat - wait for its answer or stop it before asking another.',
+      });
+    }
+
+    // ~1.5–2.5 s "thinking" time; POST /query/{id}/stop ends it early.
+    const run: Run = { chatKey, stop: () => undefined };
+    running.set(requestId, run);
+    let stopped = false;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 1500 + Math.floor(Math.random() * 1000));
+        run.stop = () => {
+          stopped = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        req.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          const error = new Error('canceled');
+          error.name = 'CanceledError';
+          reject(error);
+        });
+      });
+    } finally {
+      running.delete(requestId);
+    }
+
+    // The chat may have been archived while it was answering.
+    if (chat && !chat.active) chat = undefined;
     const isNew = !chat;
     if (!chat) {
       chat = {
@@ -229,24 +292,63 @@ route(
       chats.set(chat.chat_id, chat);
     }
 
-    const { answer, sources } = appendExchange(chat, query, Date.now() - 1000);
+    if (stopped) {
+      // The question stays in the chat with a "stopped" answer under it.
+      const at = Date.now();
+      chat.messages.push(
+        { role: 'user', content: query, metadata: null, created_at: new Date(at - 1000).toISOString() },
+        {
+          role: 'assistant',
+          content: STOPPED_ANSWER_TEXT,
+          metadata: { stopped: true },
+          created_at: new Date(at).toISOString(),
+          status: 'stopped',
+          error_code: null,
+        }
+      );
+      chat.last_message_at = new Date(at).toISOString();
+      if (isNew || (chat.title === null && !chat.pending_title)) {
+        chat.pending_title = { value: titleFor(query, accountId), at: Date.now() + 2500 };
+      }
+      return { chat_id: chat.chat_id, stopped: true };
+    }
+
+    // Chat attachments sent with this message (at most 5, like chatquery-api).
+    const documentIds = Array.isArray(body.document_ids)
+      ? body.document_ids.filter((d): d is string => typeof d === 'string')
+      : [];
+    if (documentIds.length > 5) {
+      return reply(422, {
+        detail: [{ loc: ['body', 'document_ids'], msg: 'At most 5 attachments per message', type: 'too_long' }],
+      });
+    }
+
+    const { answer, sources } = appendExchange(chat, query, Date.now() - 1000, documentIds);
     if (isNew || (chat.title === null && !chat.pending_title)) {
       // Title is generated in the background after the first turn.
       chat.pending_title = { value: titleFor(query, accountId), at: Date.now() + 2500 };
     }
 
-    const dataSources = Array.isArray(body.data_sources)
-      ? body.data_sources.filter((d): d is string => typeof d === 'string')
-      : ['external'];
+    // data_sources: which kinds of source the answer used ("documents" when
+    // a document or attachment is cited).
+    const used = [...new Set(sources.map((s) => s.source_type ?? 'external'))];
     return {
       chat_id: chat.chat_id,
       answer,
       sources,
-      data_sources: sources.length ? dataSources : [],
+      data_sources: used,
     };
   },
-  { delayMs: 1500 }
+  // The answer's own wait is inside the handler, so it can be stopped.
+  { delayMs: 50 }
 );
+
+// Stops this user's question sent with X-Correlation-ID {requestId}.
+route('chat', 'POST', '/query/:requestId/stop', (req) => {
+  const run = running.get(req.params.requestId);
+  if (run) run.stop();
+  return { request_id: req.params.requestId, status: run ? 'stopped' : 'not_running' };
+});
 
 // ---------------------------------------------------------------------------
 // Chat history
@@ -285,7 +387,8 @@ route('chat', 'GET', '/chat-history', (req) => {
   const chatId = queryOne(req, 'chat_id');
   const chat = chatId ? ownedChat(chatId, accountId) : latestChat(accountId);
   if (!chat) return { chat_id: null, title: null, messages: [] };
-  return { chat_id: chat.chat_id, title: chat.title, messages: chat.messages };
+  const pending = [...running.values()].some((r) => r.chatKey === chat.chat_id);
+  return { chat_id: chat.chat_id, title: chat.title, pending, messages: chat.messages };
 });
 
 route('chat', 'GET', '/chat-history/title', (req) => {

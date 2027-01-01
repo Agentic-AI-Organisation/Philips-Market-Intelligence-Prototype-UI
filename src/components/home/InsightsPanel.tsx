@@ -1,5 +1,5 @@
 import { Bell } from 'lucide-react';
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import {
   insightTitle,
@@ -32,6 +32,8 @@ export function InsightsPanel({
   emptyText,
   loadingView,
   showAccount = true,
+  onOpen,
+  onLoadingChange,
 }: {
   service: InsightsService;
   sort: InsightSort;
@@ -52,6 +54,13 @@ export function InsightsPanel({
   loadingView?: ReactNode;
   /** false on the Account page: rows and dialog skip the logo and name. */
   showAccount?: boolean;
+  /**
+   * Opens a clicked row instead of the panel's own dialog (the Account page
+   * keeps the open insight in the URL, ?insight=).
+   */
+  onOpen?: (item: InsightItem) => void;
+  /** Told whenever loading starts or ends (Home veils the whole page). */
+  onLoadingChange?: (loading: boolean) => void;
 }) {
   const byPeriod = sentWithinDays > 0;
   const filtering = Boolean((accountId || byPeriod) && loadAll);
@@ -84,8 +93,18 @@ export function InsightsPanel({
   // Fixed page size (no picker on Home), capped by the endpoint's max.
   const list = useServerPagination(
     fetchPage,
-    Math.min(HOME_PAGE_SIZE, service.maxLimit)
+    Math.min(HOME_PAGE_SIZE, service.maxLimit),
+    // Everything fetchPage reads (the service itself is fixed per app).
+    [
+      'insights',
+      { filtering, sort, accountId, sentWithinDays, query, signalTitle },
+    ]
   );
+  useEffect(() => {
+    onLoadingChange?.(list.loading);
+  }, [list.loading, onLoadingChange]);
+  // Gone (e.g. another tab): it no longer loads anything.
+  useEffect(() => () => onLoadingChange?.(false), [onLoadingChange]);
   const [selected, setSelected] = useState<InsightItem | null>(null);
   const closeDialog = useCallback(() => setSelected(null), []);
 
@@ -102,7 +121,7 @@ export function InsightsPanel({
         renderItem={(item) => (
           <InsightRow
             item={item}
-            onOpen={setSelected}
+            onOpen={onOpen ?? setSelected}
             showAccount={showAccount}
           />
         )}
@@ -136,10 +155,7 @@ function emptyCopy(
       'Choose a longer period, or another account.',
     ];
   if (byPeriod)
-    return [
-      'No insights in this period',
-      'Choose a longer period, or show all time.',
-    ];
+    return ['No insights in this period', 'Choose a longer period.'];
   return [
     'No insights for this account',
     'Choose another account, or show all accounts.',

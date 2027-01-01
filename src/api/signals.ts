@@ -12,6 +12,11 @@ export interface AccountSignal {
   updated_at: string;
   owner_user_id?: string | number | null;
   is_standard?: boolean;
+  /** Catalog id for a standard row — None for a personal row. */
+  standard_column_id?: number | null;
+  /** Stable cross-account id for a personal row — None for a standard row.
+   * The id to pass as signal_id for a cell-level refresh. */
+  signal_group_id?: number | null;
   /**
    * Citation url -> source category (e.g. "External research: News
    * Mentions"); empty/absent for older rows.

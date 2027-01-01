@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronLeft, ChevronRight, History } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 
 import { humanize } from '~/api/client';
 import {
@@ -11,6 +11,7 @@ import {
 import { LoadingIndicator } from '~/components/LoadingIndicator';
 import { accessDeniedMessage, isAccessDenied } from '~/utils/adminRole';
 import { formatUtc } from '~/utils/scheduleTime';
+import { useCachedQuery } from '~/utils/useCachedQuery';
 
 import { ZonedTime } from './ScheduleBits';
 import { SearchableSelect } from './SearchableSelect';
@@ -89,46 +90,33 @@ export function RunHistoryTab() {
   const [page, setPage] = useState(0);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
-  const [rows, setRows] = useState<RunHistoryJob[] | undefined>(undefined);
-  const [listError, setListError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const runFilters = {
+    trigger_type: trigger === ALL ? undefined : trigger,
+    days,
+    account_id: accountId === ALL ? undefined : accountId,
+    research_group_id: researchGroupId === ALL ? undefined : researchGroupId,
+    limit: PAGE_SIZE,
+    offset: page * PAGE_SIZE,
+  };
+  const {
+    data: rows,
+    loading,
+    error: listError,
+  } = useCachedQuery<RunHistoryJob[]>({
+    queryKey: ['runHistory', runFilters],
+    queryFn: () => schedulingApi.listRunHistory(runFilters),
+    // Runs start and finish all the time: re-read on every visit (the
+    // cached list shows meanwhile).
+    staleTime: 0,
+    errorMessage: (err) =>
+      isAccessDenied(err)
+        ? accessDeniedMessage()
+        : err instanceof Error
+          ? err.message
+          : 'Failed to load run history',
+  });
 
   const { accounts, areas, accountsById, areasById } = useSchedulingLookups();
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setListError(null);
-    schedulingApi
-      .listRunHistory({
-        trigger_type: trigger === ALL ? undefined : trigger,
-        days,
-        account_id: accountId === ALL ? undefined : accountId,
-        research_group_id:
-          researchGroupId === ALL ? undefined : researchGroupId,
-        limit: PAGE_SIZE,
-        offset: page * PAGE_SIZE,
-      })
-      .then((list) => {
-        if (cancelled) return;
-        setRows(list);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setListError(
-          isAccessDenied(err)
-            ? accessDeniedMessage()
-            : err instanceof Error
-              ? err.message
-              : 'Failed to load run history'
-        );
-        setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [trigger, days, accountId, researchGroupId, page]);
 
   const hasNextPage = (rows?.length ?? 0) === PAGE_SIZE;
 

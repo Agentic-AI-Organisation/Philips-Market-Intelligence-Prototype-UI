@@ -62,6 +62,7 @@ export interface SignalColumnRowLike {
   signal_prompt?: unknown;
   is_standard?: unknown;
   standard_column_id?: unknown;
+  signal_group_id?: unknown;
 }
 
 /**

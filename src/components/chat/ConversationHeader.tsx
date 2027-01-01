@@ -7,6 +7,11 @@ interface ConversationHeaderProps {
   title: string;
   accountId: string | null;
   accountName: string | null;
+  /**
+   * Locked chat whose account the user can no longer access: shown as
+   * "Account unavailable" (the raw account id is never displayed).
+   */
+  accountUnavailable?: boolean;
   accountOptions: { value: string; label: string }[];
   /** True once the chat has begun — the account is then locked to the chat. */
   locked: boolean;
@@ -24,12 +29,25 @@ export function ConversationHeader({
   title,
   accountId,
   accountName,
+  accountUnavailable = false,
   accountOptions,
   locked,
   onSelectAccount,
   extra,
 }: ConversationHeaderProps) {
-  const label = accountName ?? accountId ?? 'Select account';
+  // Never fall back to the raw account id: until the name is known the
+  // locked badge says it is loading, then "Account unavailable" if the user
+  // has lost access to the chat's account.
+  const label =
+    accountName ??
+    (accountUnavailable
+      ? 'Account unavailable'
+      : accountId
+        ? 'Loading account…'
+        : 'Select account');
+  const badgeTitle = accountUnavailable
+    ? "This chat's account is no longer available"
+    : `${label} (Locked to this chat)`;
 
   return (
     <header
@@ -55,12 +73,22 @@ export function ConversationHeader({
         {locked ? (
           <span
             id="account-selector"
-            className="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-brand-700 bg-brand-50/80 border border-brand-200/70 rounded-xl shadow-xs shadow-brand-500/5 group"
-            title={`${label} (Locked to this chat)`}
+            className={`flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-xl border group ${
+              accountUnavailable
+                ? 'text-slate-500 bg-slate-50 border-slate-200'
+                : 'text-brand-700 bg-brand-50/80 border-brand-200/70 shadow-xs shadow-brand-500/5'
+            }`}
+            title={badgeTitle}
           >
-            <Building2 className="w-4 h-4 text-brand-600 shrink-0" />
-            <span className="tracking-wide max-w-[220px] truncate">{label}</span>
-            <Lock className="w-3.5 h-3.5 text-brand-400 shrink-0 ml-0.5" />
+            <Building2
+              className={`w-4 h-4 shrink-0 ${accountUnavailable ? 'text-slate-400' : 'text-brand-600'}`}
+            />
+            <span className="tracking-wide max-w-[220px] truncate">
+              {label}
+            </span>
+            <Lock
+              className={`w-3.5 h-3.5 shrink-0 ml-0.5 ${accountUnavailable ? 'text-slate-400' : 'text-brand-400'}`}
+            />
           </span>
         ) : (
           <SearchableSelect
@@ -73,7 +101,9 @@ export function ConversationHeader({
             emptyText="No accounts found"
             ariaLabel="Target Account"
             className="shrink-0"
-            leadingIcon={<Building2 className="w-4 h-4 text-brand-600 shrink-0" />}
+            leadingIcon={
+              <Building2 className="w-4 h-4 text-brand-600 shrink-0" />
+            }
             buttonClassName="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-brand-700 bg-brand-50/80 hover:bg-brand-100/70 border border-brand-200/70 rounded-xl transition-all duration-150 shadow-xs shadow-brand-500/5 group"
           />
         )}

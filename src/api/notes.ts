@@ -61,6 +61,11 @@ export const NOTE_BODY_MAX = 20_000;
 export const NOTE_SEARCH_MAX = 200;
 /** Notes per page in the list (the backend's default is 100). */
 export const NOTES_PAGE_SIZE = 20;
+
+/** React Query key prefix for an account's notes list (every page/search). */
+export function notesListQueryKey(accountId: string) {
+  return ['notes', accountId] as const;
+}
 /** Largest page size GET /accounts/{id}/notes accepts. */
 export const NOTES_MAX_LIMIT = 500;
 

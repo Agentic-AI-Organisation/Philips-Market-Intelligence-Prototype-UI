@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { ApiError } from '~/api/client';
 import { personalSignalsApi, type PersonalSignal } from '~/api/personalSignals';
 import { PERSONAL_SIGNAL_TITLE_MAX } from '~/api/personalSignalsMapping';
+import { generationJobIdOf } from '~/api/signalGenerationMapping';
 import { buildStandardSignalUpdate } from '~/api/standardSignalsMapping';
 import { Sheet } from '~/components/admin/Sheet';
 import { toast } from '~/components/admin/toast';
@@ -11,6 +12,7 @@ import {
   StandardSignalsList,
   type StandardSignalsListProps,
 } from './StandardSignalsList';
+import { signalGenerationTracker } from './signalGenerationTracker';
 
 export type SignalsTab = 'custom' | 'standard';
 
@@ -146,17 +148,32 @@ function PersonalSignalForm({
     try {
       if (editing) {
         const payload = buildStandardSignalUpdate(editing, title, prompt);
-        if (Object.keys(payload).length > 0) {
-          await personalSignalsApi.update(editing.id, payload);
-        }
-        toast.success('Smart column updated');
-      } else {
-        await personalSignalsApi.create({
-          signal_title: label,
-          signal_prompt: prompt.trim(),
+        const jobId =
+          Object.keys(payload).length > 0
+            ? generationJobIdOf(
+                await personalSignalsApi.update(editing.id, payload)
+              )
+            : null;
+        // A prompt change regenerates the column for every account right
+        // away; the Accounts table shows its progress.
+        if (jobId) signalGenerationTracker.track(jobId, label);
+        toast.success('Smart column updated', {
+          description: jobId
+            ? 'Generating new results for every account now.'
+            : undefined,
         });
+      } else {
+        const jobId = generationJobIdOf(
+          await personalSignalsApi.create({
+            signal_title: label,
+            signal_prompt: prompt.trim(),
+          })
+        );
+        if (jobId) signalGenerationTracker.track(jobId, label);
         toast.success(`Created “${label}”`, {
-          description: 'It’s now a column on your Accounts table.',
+          description: jobId
+            ? 'It’s now a column on your Accounts table. Generating results for every account now.'
+            : 'It’s now a column on your Accounts table.',
         });
       }
       onSaved();
@@ -257,16 +274,16 @@ function PersonalSignalForm({
         )}
         <p className="text-xs text-gray-500">
           {editing
-            ? 'Changing the instructions clears this column’s current results until every account is researched again.'
-            : 'After you create it, it appears as a column on your Accounts table. Results fill in as each account is researched.'}
+            ? 'Changing the instructions regenerates this column’s results for every account, starting as soon as you save.'
+            : 'After you create it, it appears as a column on your Accounts table and its results start generating for every account.'}
         </p>
         {promptChanged && !promptMissing && (
           <p
             role="note"
             className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"
           >
-            Saving will clear this column&apos;s current results until they are
-            generated again.
+            Saving will clear this column&apos;s current results while new ones
+            are generated.
           </p>
         )}
       </div>

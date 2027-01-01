@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { ApiError } from '~/api/client';
 import { promptsApi } from '~/api/prompts';
 import { toast } from '~/components/admin/toast';
+import { useAppQueryClient } from '~/utils/useCachedQuery';
 
 interface SavePromptDialogProps {
   text: string;
@@ -29,6 +30,8 @@ export function SavePromptDialog({ text, onClose }: SavePromptDialogProps) {
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  const queryClient = useAppQueryClient();
+
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     setShowErrors(true);
@@ -40,11 +43,14 @@ export function SavePromptDialog({ text, onClose }: SavePromptDialogProps) {
         name: name.trim(),
         prompt_text: promptText.trim(),
       });
+      // The Prompt library's Saved tab is cached: show the new prompt there.
+      void queryClient.invalidateQueries({ queryKey: ['savedPrompts'] });
       toast.success('Prompt saved');
       onClose();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        const isGeneric = !err.message || err.message.includes('status code 409');
+        const isGeneric =
+          !err.message || err.message.includes('status code 409');
         setServerError(
           isGeneric
             ? 'Saved prompt limit reached (15). Delete one first.'

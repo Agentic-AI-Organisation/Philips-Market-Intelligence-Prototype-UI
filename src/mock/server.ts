@@ -18,6 +18,8 @@ export interface MockRequest {
   params: Record<string, string>;
   query: Record<string, string | string[]>;
   body: unknown;
+  /** Request headers, names lower-cased. */
+  headers: Record<string, string>;
   signal?: AbortSignal;
 }
 
@@ -123,6 +125,7 @@ export async function handleMockRequest(
     params: Record<string, unknown>;
     data: unknown;
     signal?: AbortSignal;
+    headers?: Record<string, string>;
   }
 ): Promise<{ status: number; body: unknown }> {
   // Lazy import keeps the handler modules (and their seed data) out of the
@@ -135,6 +138,8 @@ export async function handleMockRequest(
   const [pathPart, searchPart = ''] = input.url.split('?');
   const path = decodeURI(pathPart);
   const query = parseQuery(searchPart, input.params);
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(input.headers ?? {})) headers[k.toLowerCase()] = v;
   let body = input.data;
   if (typeof body === 'string') {
     try {
@@ -161,6 +166,7 @@ export async function handleMockRequest(
         params,
         query,
         body,
+        headers,
         signal: input.signal,
       });
       if (result && typeof result === 'object' && '__mockReply' in result) {

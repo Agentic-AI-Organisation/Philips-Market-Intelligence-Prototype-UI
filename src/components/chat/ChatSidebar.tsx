@@ -402,25 +402,26 @@ export function ChatSidebar({
         }`}
         data-purpose="chat-sidebar"
       >
-        {/* Primary Action: New Chat Button */}
+        {/* Primary Action: New Chat Button. Extra left padding (pl-5)
+            clears the app sidebar's collapse toggle, which overlaps this
+            edge by 12px. */}
         <div
-          className="flex items-center gap-1 p-3 pb-2"
+          className="flex items-center gap-1 py-3 pb-2 pl-5 pr-3"
           data-purpose="sidebar-header"
         >
           <button
             type="button"
             onClick={onNewChat}
-            // Compose icon + label, left-aligned, on the brand-blue button.
-            className="flex h-9 min-w-0 flex-1 items-center gap-2.5 rounded-lg bg-brand-600 px-2.5 text-sm font-medium text-white shadow-xs shadow-brand-500/20 transition-colors hover:bg-brand-700 active:bg-brand-800 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1"
+            // Compact compose icon + label on the brand-blue button.
+            className="flex h-8 min-w-0 items-center gap-1.5 rounded-lg bg-brand-600 px-3 text-[13px] font-medium text-white shadow-xs shadow-brand-500/20 transition-colors hover:bg-brand-700 active:bg-brand-800 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1"
           >
-            <SquarePen
-              className="h-[18px] w-[18px] shrink-0"
-              aria-hidden="true"
-            />
+            <SquarePen className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span className="truncate">New chat</span>
           </button>
-          {searchButton}
-          {collapseToggle}
+          <div className="ml-auto flex items-center gap-1">
+            {searchButton}
+            {collapseToggle}
+          </div>
         </div>
 
         {/* Scrollable Chat History Navigation */}

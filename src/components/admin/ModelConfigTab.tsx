@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import { humanize } from '~/api/client';
 import {
@@ -12,6 +12,7 @@ import {
 import { LoadingIndicator } from '~/components/LoadingIndicator';
 import { accessDeniedMessage, isAccessDenied } from '~/utils/adminRole';
 import { formatRelative, formatUtc } from '~/utils/scheduleTime';
+import { useCachedQuery } from '~/utils/useCachedQuery';
 
 import { SearchableSelect } from './SearchableSelect';
 import { toast } from './toast';
@@ -22,38 +23,60 @@ const effortItems = EFFORTS.map((e) => ({
   label: e.charAt(0).toUpperCase() + e.slice(1),
 }));
 
-export function ModelConfigTab() {
-  const [areas, setAreas] = useState<ResearchAreaModelConfig[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
+const NO_AREAS: ResearchAreaModelConfig[] = [];
 
-  useEffect(() => {
-    let cancelled = false;
-    setIsLoading(true);
-    setError(null);
-    schedulingApi
-      .listModelConfig()
-      .then((list) => {
-        if (cancelled) return;
-        setAreas(list);
-        setIsLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(
-          isAccessDenied(err)
-            ? accessDeniedMessage()
-            : err instanceof Error
-              ? err.message
-              : 'Failed to load model config'
+export function ModelConfigTab() {
+  const {
+    data: areasData,
+    setData: setAreasData,
+    loading: isLoading,
+    error,
+  } = useCachedQuery({
+    queryKey: ['modelConfig'],
+    queryFn: () => schedulingApi.listModelConfig(),
+    errorMessage: (err) =>
+      isAccessDenied(err)
+        ? accessDeniedMessage()
+        : err instanceof Error
+          ? err.message
+          : 'Failed to load model config',
+  });
+  const areas = areasData ?? NO_AREAS;
+  const setAreas = useCallback(
+    (update: (prev: ResearchAreaModelConfig[]) => ResearchAreaModelConfig[]) =>
+      setAreasData((prev) => (prev ? update(prev) : prev)),
+    [setAreasData]
+  );
+
+  /**
+   * After one research area is saved, re-read the config (GET) and update
+   * only that row. The other rows are left alone, so model/effort changes
+   * the user made there but hasn't saved yet stay on screen. Returns the
+   * saved row as the backend now has it.
+   */
+  const refreshSavedRow = useCallback(
+    async (
+      id: string,
+      patched: ResearchAreaModelConfig | undefined
+    ): Promise<ResearchAreaModelConfig | undefined> => {
+      let fresh = patched;
+      try {
+        const list = await schedulingApi.listModelConfig();
+        fresh = list.find((a) => a.research_group_id === id) ?? fresh;
+      } catch {
+        // The save itself succeeded; without the re-read, the PATCH
+        // response is the saved row.
+      }
+      if (fresh) {
+        const saved = fresh;
+        setAreas((prev) =>
+          prev.map((a) => (a.research_group_id === id ? { ...a, ...saved } : a))
         );
-        setIsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshKey]);
+      }
+      return fresh;
+    },
+    [setAreas]
+  );
 
   return (
     <section
@@ -116,7 +139,7 @@ export function ModelConfigTab() {
                       <ModelConfigRow
                         key={row.research_group_id}
                         row={row}
-                        onSaved={() => setRefreshKey((k) => k + 1)}
+                        onSaved={refreshSavedRow}
                       />
                     ))}
               </tbody>
@@ -133,7 +156,10 @@ function ModelConfigRow({
   onSaved,
 }: {
   row: ResearchAreaModelConfig;
-  onSaved: () => void;
+  onSaved: (
+    id: string,
+    patched: ResearchAreaModelConfig | undefined
+  ) => Promise<ResearchAreaModelConfig | undefined>;
 }) {
   const [model, setModel] = useState<ModelName>(row.model);
   const [effort, setEffort] = useState<Effort>(row.effort);
@@ -147,11 +173,19 @@ function ModelConfigRow({
     const payload = { model, effort };
     setSaving(true);
     try {
-      await schedulingApi.updateModelConfig(row.research_group_id, payload);
+      const patched = await schedulingApi.updateModelConfig(
+        row.research_group_id,
+        payload
+      );
       toast.success(`${label} updated`, {
         description: `${model} · ${effort} effort`,
       });
-      onSaved();
+      // Only this row refreshes; show what the backend saved.
+      const saved = await onSaved(row.research_group_id, patched);
+      if (saved) {
+        setModel(saved.model);
+        setEffort(saved.effort);
+      }
     } catch (err) {
       if (isAccessDenied(err)) {
         toast.error("You don't have admin access", {

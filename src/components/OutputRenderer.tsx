@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { ChevronDown, ExternalLink, FileText } from "lucide-react";
 
+import { safeHref } from "~/utils/links";
+
+import { LinkifiedText } from "./LinkifiedText";
+
 function humanize(key: string): string {
   return key
     .replace(/_/g, " ")
@@ -26,19 +30,19 @@ function Sources({ sources }: { sources: SourceLike[] }) {
   return (
     <div className="mt-2 flex flex-wrap gap-1.5">
       {usable.map((s, i) =>
-        s.url ? (
+        safeHref(s.url) ? (
           <a
             key={i}
-            href={s.url}
+            href={safeHref(s.url) ?? undefined}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600 hover:bg-gray-200"
           >
             {s.source || s.url} <ExternalLink size={10} />
           </a>
         ) : (
           <span key={i} className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">
-            {s.source} {s.date ? `· ${s.date}` : ""}
+            {s.source || s.url} {s.date ? `· ${s.date}` : ""}
           </span>
         ),
       )}
@@ -107,7 +111,11 @@ function CollapsibleFinding({ item }: { item: FindingItem }) {
       </button>
       {open && (
         <div className="space-y-2 border-t border-gray-100 px-3 py-3">
-          {item.details && <p className="text-sm leading-relaxed text-gray-700">{item.details}</p>}
+          {item.details && (
+            <p className="text-sm leading-relaxed text-gray-700">
+              <LinkifiedText text={item.details} />
+            </p>
+          )}
           <Sources sources={citations} />
         </div>
       )}
@@ -138,7 +146,11 @@ export function OutputValue({ value, depth = 0 }: { value: unknown; depth?: numb
   }
 
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    return <span className="text-sm text-gray-800">{String(value)}</span>;
+    return (
+      <span className="text-sm text-gray-800">
+        <LinkifiedText text={String(value)} />
+      </span>
+    );
   }
 
   if (isSourceArray(value)) {

@@ -91,6 +91,9 @@ export interface PersonalColumn {
   updated_at: string;
   ready_at: number;
   subscribed: boolean;
+  /** Shown in "All accounts" (PUT /personal-signals/{group}/preference). A
+   * column created inside a saved view starts hidden there. */
+  is_visible: boolean;
 }
 
 export const personalColumns: PersonalColumn[] = [
@@ -103,6 +106,7 @@ export const personalColumns: PersonalColumn[] = [
     updated_at: '2026-10-02T10:15:00Z',
     ready_at: 0,
     subscribed: true,
+    is_visible: true,
   },
   {
     id: 2,
@@ -113,6 +117,7 @@ export const personalColumns: PersonalColumn[] = [
     updated_at: '2026-10-19T14:40:00Z',
     ready_at: 0,
     subscribed: false,
+    is_visible: true,
   },
 ];
 
@@ -125,6 +130,74 @@ export function personalColumnForRowId(rowId: number): PersonalColumn | undefine
   if (!Number.isInteger(rowId) || rowId <= 0) return undefined;
   const columnId = Math.floor(rowId / ROW_ID_STRIDE);
   return personalColumns.find((c) => c.id === columnId);
+}
+
+/** The column's signal_group_id is its own id. */
+export function personalColumnForGroupId(groupId: number): PersonalColumn | undefined {
+  return personalColumns.find((c) => c.id === groupId);
+}
+
+/** research-api takes a row id on PATCH/DELETE and a group id on
+ * /preference; the mock accepts either (a group id is below the stride). */
+export function personalColumnForAnyId(id: number): PersonalColumn | undefined {
+  if (!Number.isInteger(id) || id <= 0) return undefined;
+  return id < ROW_ID_STRIDE ? personalColumnForGroupId(id) : personalColumnForRowId(id);
+}
+
+// ---------------------------------------------------------------------------
+// Generation jobs (GET /signal-generation/{job_id}/status)
+// ---------------------------------------------------------------------------
+
+interface GenerationJob {
+  startedAt: number;
+  readyAt: number;
+  total: number;
+}
+
+const jobs = new Map<string, GenerationJob>();
+
+/** Registers a job that finishes at readyAt, counting `total` account runs. */
+export function startJob(jobId: string, total: number, readyAt: number): string {
+  jobs.set(jobId, { startedAt: Date.now(), readyAt, total: Math.max(1, total) });
+  return jobId;
+}
+
+/** Progress grows linearly until readyAt; null for an unknown job. */
+export function jobStatus(jobId: string) {
+  const job = jobs.get(jobId);
+  if (!job) return null;
+  const now = Date.now();
+  if (now >= job.readyAt) {
+    return { status: 'completed' as const, total: job.total, completed: job.total, failed: 0 };
+  }
+  const span = Math.max(1, job.readyAt - job.startedAt);
+  const done = Math.floor((job.total * (now - job.startedAt)) / span);
+  return {
+    status: 'running' as const,
+    total: job.total,
+    completed: Math.min(job.total - 1, Math.max(0, done)),
+    failed: 0,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// On-demand cell refresh (POST /standard-signals|personal-signals/generate)
+// ---------------------------------------------------------------------------
+
+/** `${'s'|'p'}:${columnId}:${accountId}` -> when its refresh lands (ms). */
+const cellRefreshAt = new Map<string, number>();
+
+export function markCellRefresh(
+  kind: 's' | 'p',
+  columnId: number,
+  accountId: string,
+  at: number
+): void {
+  cellRefreshAt.set(`${kind}:${columnId}:${accountId}`, at);
+}
+
+export function cellRefreshFor(kind: 's' | 'p', columnId: number, accountId: string): number {
+  return cellRefreshAt.get(`${kind}:${columnId}:${accountId}`) ?? 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +276,9 @@ export function signalCell(
   accountId: string,
   title: string,
   prompt: string,
-  readyAt: number
+  readyAt: number,
+  /** A landed on-demand refresh bumps updated_at (the text stays). */
+  refreshedAt = 0
 ): SignalCell {
   const p = profileFor(accountId);
   const now = Date.now();
@@ -212,7 +287,7 @@ export function signalCell(
   }
   const seedDays = intBetween(1, 30, `${accountId}:${title}:upd`);
   const seeded = Date.UTC(2026, 10, 24) - seedDays * DAY_MS;
-  const updated = Math.max(seeded, readyAt);
+  const updated = Math.max(seeded, readyAt, refreshedAt <= now ? refreshedAt : 0);
   const updated_at = new Date(updated).toISOString();
   if (!p) return { output: null, updated_at };
   const fact = factFor(p, title);

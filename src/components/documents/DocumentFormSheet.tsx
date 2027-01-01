@@ -86,6 +86,12 @@ interface DocumentFormSheetProps {
 /** Files sent at the same time in a multi-file upload. */
 const UPLOAD_CONCURRENCY = 3;
 
+/**
+ * Smart columns don't use documents yet, so "Use in → Smart columns" is shown
+ * disabled ("Coming soon"). The `smart_columns` value stays in the types.
+ */
+const SMART_COLUMNS_AVAILABLE = false;
+
 const SHARED_SETTINGS_NOTE =
   'The settings below apply to every selected file. You can change each document afterwards.';
 
@@ -392,10 +398,6 @@ export function DocumentFormSheet({
     }
   }
 
-  const smartChanged =
-    existing !== null &&
-    existing.use_in.includes('smart_columns') !==
-      useIn.includes('smart_columns');
   const madePrivate =
     existing?.scope === 'account' &&
     existing.visibility === 'public' &&
@@ -514,11 +516,7 @@ export function DocumentFormSheet({
               {replacement && (
                 <Note icon={Info} tone="amber" className="mt-2">
                   Saving replaces “{existing.file_name}” with this file. The
-                  document is uploaded again, so its status starts over
-                  {editingOrg
-                    ? ' and people’s “Use in my chats” choices are reset'
-                    : ''}
-                  .
+                  document is uploaded again, so its status starts over.
                 </Note>
               )}
             </>
@@ -700,8 +698,7 @@ export function DocumentFormSheet({
           isOrg && (
             <Field label="Who can use it">
               <Note icon={Users}>
-                Everyone in the organization, on every account. People can turn
-                it off for their own chats.
+                Everyone in the organization, on every account.
               </Note>
             </Field>
           )
@@ -727,26 +724,26 @@ export function DocumentFormSheet({
               kind="checkbox"
               selected={useIn.includes('smart_columns')}
               onSelect={() => toggleFeature('smart_columns')}
+              // Smart columns don't use documents yet (not in this release).
+              // Set SMART_COLUMNS_AVAILABLE to bring the option back.
+              disabled={!SMART_COLUMNS_AVAILABLE}
+              badge={SMART_COLUMNS_AVAILABLE ? undefined : 'Coming soon'}
               icon={Columns3}
               title={isOrg ? 'Standard smart columns' : 'Custom smart columns'}
               description={
-                isOrg
-                  ? 'Standard smart columns use it on every account from their next refresh. Custom columns don’t use organization documents.'
-                  : target === 'private'
-                    ? `All your custom smart columns for ${account} use it from their next refresh.`
-                    : `Everyone's custom smart columns for ${account} use it from their next refresh.`
+                !SMART_COLUMNS_AVAILABLE
+                  ? 'Smart columns can’t use documents yet.'
+                  : isOrg
+                    ? 'Standard smart columns use it on every account from their next refresh. Custom columns don’t use organization documents.'
+                    : target === 'private'
+                      ? `All your custom smart columns for ${account} use it from their next refresh.`
+                      : `Everyone's custom smart columns for ${account} use it from their next refresh.`
               }
             />
           </div>
           {useIn.length === 0 && (
             <Note icon={Info} tone="amber" className="mt-2">
               The document is stored but the AI won’t use it.
-            </Note>
-          )}
-          {smartChanged && (
-            <Note icon={Info} className="mt-2">
-              Smart columns pick up this change at their next refresh. Chat uses
-              it right away.
             </Note>
           )}
         </Field>
@@ -912,6 +909,8 @@ function OptionCard({
   title,
   description,
   wide,
+  disabled,
+  badge,
 }: {
   kind: 'radio' | 'checkbox';
   selected: boolean;
@@ -921,19 +920,26 @@ function OptionCard({
   description: string;
   /** Span both columns of a two-column grid. */
   wide?: boolean;
+  /** Shown but can't be chosen or changed. */
+  disabled?: boolean;
+  /** Small label next to the title, e.g. "Coming soon". */
+  badge?: string;
 }) {
   return (
     <button
       type="button"
       role={kind}
       aria-checked={selected}
+      disabled={disabled}
       onClick={onSelect}
-      className={`flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500 ${
+      className={`flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-500 disabled:cursor-not-allowed disabled:opacity-60 ${
         wide ? 'sm:col-span-2' : ''
       } ${
         selected
           ? 'border-brand-500 bg-brand-50/60 ring-1 ring-brand-500'
-          : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
+          : disabled
+            ? 'border-gray-200 bg-gray-50'
+            : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
       }`}
     >
       <span
@@ -944,7 +950,14 @@ function OptionCard({
         <Icon size={16} aria-hidden="true" />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium text-gray-900">{title}</span>
+        <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-gray-900">
+          {title}
+          {badge && (
+            <span className="rounded-md bg-gray-200 px-1.5 py-0.5 text-[11px] font-medium text-gray-600">
+              {badge}
+            </span>
+          )}
+        </span>
         <span className="mt-0.5 block text-xs leading-relaxed text-gray-500">
           {description}
         </span>
